@@ -14,6 +14,7 @@ import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
 import java.io.File
+import kotlin.math.abs
 
 /**
  * Encapsula Silero VAD, Whisper Tiny (STT) y Piper Español (TTS) usando Sherpa-ONNX.
@@ -26,6 +27,9 @@ class SherpaOnnxEngine(private val context: Context) {
         private set
     private var recognizer: OfflineRecognizer? = null
     private var tts: OfflineTts? = null
+
+    private val sttLock = Any()
+    private val ttsLock = Any()
 
     val isVadReady: Boolean get() = vad != null
     val isSttReady: Boolean get() = recognizer != null
@@ -49,9 +53,10 @@ class SherpaOnnxEngine(private val context: Context) {
         val config = VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(
                 model = vadFile.absolutePath,
-                threshold = 0.55f,
-                minSilenceDuration = 0.75f,
-                minSpeechDuration = 0.25f,
+                // Umbral afinado para voz en escritorio (40-80 cm) sin recortar sílabas
+                threshold = 0.42f,
+                minSilenceDuration = 0.65f,
+                minSpeechDuration = 0.20f,
                 windowSize = 512
             ),
             sampleRate = 16000,
@@ -88,7 +93,10 @@ class SherpaOnnxEngine(private val context: Context) {
 
     private fun initPiperTts(modelsRoot: File) {
         val dir = File(modelsRoot, "piper-es")
-        val modelFile = dir.listFiles()?.firstOrNull { it.name.endsWith(".onnx") } ?: return
+        val onnxFiles = dir.listFiles()?.filter { it.name.endsWith(".onnx") }.orEmpty()
+        val modelFile = onnxFiles.firstOrNull { it.name.contains("glados", ignoreCase = true) }
+            ?: onnxFiles.firstOrNull()
+            ?: return
         val tokensFile = File(dir, "tokens.txt")
         val dataDir = File(dir, "espeak-ng-data")
         if (!tokensFile.exists() || !dataDir.exists()) return
@@ -107,15 +115,33 @@ class SherpaOnnxEngine(private val context: Context) {
         tts = OfflineTts(assetManager = null, config = config)
     }
 
+    /**
+     * Normaliza suavemente el pico de volumen para mejorar la precisión de Whisper Tiny
+     * cuando el usuario habla a distancia moderada del Moto G8.
+     */
+    private fun normalizeSamples(samples: FloatArray): FloatArray {
+        var peak = 0f
+        for (s in samples) {
+            val a = abs(s)
+            if (a > peak) peak = a
+        }
+        if (peak < 0.02f || peak >= 0.8f) return samples
+        val gain = (0.85f / peak).coerceAtMost(4.5f)
+        return FloatArray(samples.size) { i -> (samples[i] * gain).coerceIn(-1f, 1f) }
+    }
+
     fun transcribe(samples: FloatArray, sampleRate: Int = 16000): String {
         val rec = recognizer ?: return ""
-        val stream = rec.createStream()
-        return try {
-            stream.acceptWaveform(samples, sampleRate)
-            rec.decode(stream)
-            rec.getResult(stream).text.trim()
-        } finally {
-            stream.release()
+        val prepared = normalizeSamples(samples)
+        synchronized(sttLock) {
+            val stream = rec.createStream()
+            return try {
+                stream.acceptWaveform(prepared, sampleRate)
+                rec.decode(stream)
+                rec.getResult(stream).text.trim()
+            } finally {
+                stream.release()
+            }
         }
     }
 
@@ -123,8 +149,10 @@ class SherpaOnnxEngine(private val context: Context) {
 
     fun synthesize(text: String): SynthesizedAudio? {
         val engine = tts ?: return null
-        val audio = engine.generate(text = text, sid = 0, speed = 1.0f)
-        return SynthesizedAudio(audio.samples, audio.sampleRate)
+        synchronized(ttsLock) {
+            val audio = engine.generate(text = text, sid = 0, speed = 1.0f)
+            return SynthesizedAudio(audio.samples, audio.sampleRate)
+        }
     }
 
     private fun copyAssetsIfNeeded(assetSubdir: String): File {
@@ -151,8 +179,15 @@ class SherpaOnnxEngine(private val context: Context) {
     }
 
     fun release() {
+        synchronized(sttLock) {
+            recognizer?.release()
+            recognizer = null
+        }
+        synchronized(ttsLock) {
+            tts?.release()
+            tts = null
+        }
         vad?.release()
-        recognizer?.release()
-        tts?.release()
+        vad = null
     }
 }

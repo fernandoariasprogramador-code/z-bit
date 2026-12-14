@@ -84,8 +84,11 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
     private fun handleCapturedAudio(samples: FloatArray) {
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(emotion = Emotion.THINKING, isListening = false) }
-            val transcript = sherpaEngine.transcribe(samples)
-            if (transcript.isBlank()) {
+            val rawTranscript = sherpaEngine.transcribe(samples)
+            val transcript = rawTranscript
+                .replace(Regex("\\[.*?\\]|\\(.*?\\)"), "")
+                .trim()
+            if (transcript.length < 2) {
                 _uiState.update { it.copy(emotion = Emotion.NEUTRAL) }
                 return@launch
             }
@@ -133,11 +136,14 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onTapInterrupt() {
-        if (_uiState.value.isSpeaking) {
+        val speakingNow = _uiState.value.isSpeaking || (audioPipeline?.isCurrentlySpeaking() == true)
+        if (speakingNow) {
             audioPipeline?.abortSpeaking()
-            _uiState.update { it.copy(emotion = Emotion.LISTENING) }
+            _uiState.update { it.copy(emotion = Emotion.LISTENING, isSpeaking = false) }
+            scheduleReturnToNeutral(2200L)
         } else {
-            // Toque amistoso cuando está en silencio -> guiño Z-BIT
+            // Por seguridad detiene cualquier cola residual de TTS antes del guiño
+            audioPipeline?.abortSpeaking()
             _uiState.update { it.copy(emotion = Emotion.WINK) }
             scheduleReturnToNeutral(1600L)
         }

@@ -52,5 +52,5 @@ Archivo HTML/JS autónomo para probar en Chrome las 9 emociones, el seguimiento 
 ## Compilación automática en GitHub Actions
 
 1. (Opcional) Configura tu clave de Google AI Studio en **Settings → Secrets and variables → Actions → New repository secret** con el nombre `GEMINI_API_KEY`.
-2. Ve a **Actions → Build Z-BIT Android APK** (o haz `push` a `main`). Puedes elegir `download_models = true` (incluye Silero VAD, Whisper Tiny `int8` y Piper ES) o `false` (APK liviana usando TTS nativo de Android).
+2. Ve a **Actions → Build Z-BIT Android APK** (o haz `push` a `main`). Puedes elegir `download_models = true` (incluye Silero VAD, Whisper Tiny `int8` y Piper `es_ES-glados-medium`) o `false` (APK liviana usando TTS nativo de Android).
 3. Al finalizar, descarga la APK desde el **[enlace directo de la última release](https://github.com/fernandoariasprogramador-code/z-bit/releases/latest/download/app-debug.apk)** o desde el artefacto `z-bit-debug-apk` del workflow.

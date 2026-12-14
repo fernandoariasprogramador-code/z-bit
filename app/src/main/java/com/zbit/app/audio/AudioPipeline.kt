@@ -9,12 +9,14 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -30,12 +32,19 @@ class AudioPipeline(
     private val onSpeakingStateChanged: (Boolean) -> Unit
 ) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val audioLock = Any()
+
+    @Volatile
     private var audioRecord: AudioRecord? = null
+
+    @Volatile
     private var audioTrack: AudioTrack? = null
+
     private var captureJob: Job? = null
     private var playbackJob: Job? = null
     private val isSpeaking = AtomicBoolean(false)
     private val lastSpeakEndMs = AtomicLong(0L)
+    private val playbackGeneration = AtomicLong(0L)
 
     // Atributos multimedia limpios para evitar audio metálico/enlatado en Motorola Moto G8
     private val speechMediaAttributes = AudioAttributes.Builder()
@@ -47,6 +56,9 @@ class AudioPipeline(
     private var fallbackTts: TextToSpeech? = null
     private var fallbackTtsReady = false
 
+    @Volatile
+    private var activeTtsDeferred: CompletableDeferred<Unit>? = null
+
     init {
         fallbackTts = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
@@ -54,10 +66,32 @@ class AudioPipeline(
                 fallbackTts?.language = Locale("es", "AR")
                 fallbackTts?.setPitch(1.05f)
                 fallbackTts?.setSpeechRate(1.02f)
+                fallbackTts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) = Unit
+
+                    override fun onDone(utteranceId: String?) {
+                        activeTtsDeferred?.complete(Unit)
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        activeTtsDeferred?.complete(Unit)
+                    }
+
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        activeTtsDeferred?.complete(Unit)
+                    }
+
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                        activeTtsDeferred?.complete(Unit)
+                    }
+                })
                 fallbackTtsReady = true
             }
         }
     }
+
+    fun isCurrentlySpeaking(): Boolean = isSpeaking.get()
 
     @SuppressLint("MissingPermission")
     fun startListening() {
@@ -86,8 +120,12 @@ class AudioPipeline(
 
         captureJob = scope.launch(Dispatchers.IO) {
             val shortBuf = ShortArray(512)
-            val floatBuf = FloatArray(512)
             var wasSpeakingDetected = false
+            var echoGateWasActive = false
+
+            // Fallback energético en caso de no tener silero_vad.onnx
+            val fallbackBuffer = ArrayList<Float>(16000 * 6)
+            var fallbackSilenceFrames = 0
 
             while (isActive) {
                 val read = record.read(shortBuf, 0, shortBuf.size)
@@ -96,19 +134,31 @@ class AudioPipeline(
                 // Compuerta anti-eco: ignora el micrófono mientras habla + 350 ms de cola
                 val now = System.currentTimeMillis()
                 if (isSpeaking.get() || (now - lastSpeakEndMs.get()) < 350L) {
+                    echoGateWasActive = true
+                    wasSpeakingDetected = false
+                    fallbackBuffer.clear()
+                    fallbackSilenceFrames = 0
                     continue
                 }
 
+                // Al reabrir la compuerta tras hablar, limpiar estado interno de Silero VAD
+                if (echoGateWasActive) {
+                    echoGateWasActive = false
+                    runCatching { sherpa.vad?.reset() }
+                }
+
+                // Usar SIEMPRE un slice exacto del tamaño leído para no mezclar muestras viejas
+                val floatChunk = FloatArray(read)
                 var sumSq = 0f
                 for (i in 0 until read) {
                     val v = shortBuf[i] / 32768f
-                    floatBuf[i] = v
+                    floatChunk[i] = v
                     sumSq += v * v
                 }
 
                 val vad = sherpa.vad
                 if (vad != null) {
-                    vad.acceptWaveform(floatBuf)
+                    vad.acceptWaveform(floatChunk)
                     val speechNow = vad.isSpeechDetected()
                     if (speechNow && !wasSpeakingDetected) {
                         wasSpeakingDetected = true
@@ -118,18 +168,40 @@ class AudioPipeline(
                         val segment = vad.front()
                         vad.pop()
                         wasSpeakingDetected = false
-                        if (segment.samples.size > 4000) {
+                        // Mínimo ~0.25 s (4000 muestras a 16 kHz)
+                        if (segment.samples.size >= 4000) {
                             onUtteranceCaptured(segment.samples)
                         }
                     }
                 } else {
-                    // Fallback energético básico si aún no se cargó silero_vad.onnx
+                    // Captura de respaldo por energía si no está cargado silero_vad.onnx
                     val rms = sqrt(sumSq / read)
-                    if (rms > 0.08f && !wasSpeakingDetected) {
-                        wasSpeakingDetected = true
-                        onSpeechStart()
-                    } else if (rms < 0.03f) {
-                        wasSpeakingDetected = false
+                    if (!wasSpeakingDetected) {
+                        if (rms > 0.045f) {
+                            wasSpeakingDetected = true
+                            fallbackSilenceFrames = 0
+                            fallbackBuffer.clear()
+                            onSpeechStart()
+                            for (s in floatChunk) fallbackBuffer.add(s)
+                        }
+                    } else {
+                        for (s in floatChunk) {
+                            if (fallbackBuffer.size < 16000 * 8) fallbackBuffer.add(s)
+                        }
+                        if (rms < 0.022f) {
+                            fallbackSilenceFrames++
+                        } else {
+                            fallbackSilenceFrames = 0
+                        }
+                        // ~0.7 s de silencio (22 frames de 512 muestras a 16 kHz) cierra la frase
+                        if (fallbackSilenceFrames >= 22 || fallbackBuffer.size >= 16000 * 8) {
+                            wasSpeakingDetected = false
+                            fallbackSilenceFrames = 0
+                            if (fallbackBuffer.size >= 4800) {
+                                onUtteranceCaptured(fallbackBuffer.toFloatArray())
+                            }
+                            fallbackBuffer.clear()
+                        }
                     }
                 }
             }
@@ -140,34 +212,50 @@ class AudioPipeline(
         abortSpeaking()
         if (text.isBlank()) return
 
-        playbackJob = scope.launch(Dispatchers.IO) {
-            isSpeaking.set(true)
-            onSpeakingStateChanged(true)
+        val myGen = playbackGeneration.incrementAndGet()
+        isSpeaking.set(true)
+        onSpeakingStateChanged(true)
 
-            val synth = sherpa.synthesize(text)
-            if (synth != null && synth.samples.isNotEmpty()) {
-                playFloatPcmWithRms(synth.samples, synth.sampleRate)
-            } else if (fallbackTtsReady) {
-                fallbackTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "zbit_utt")
-                // Animación estimada para el TTS nativo
-                val estDurationMs = (text.length * 65L).coerceIn(900L, 8000L)
-                val start = System.currentTimeMillis()
-                while (isActive && isSpeaking.get() && System.currentTimeMillis() - start < estDurationMs) {
-                    val t = (System.currentTimeMillis() - start) * 0.025
-                    val amp = ((kotlin.math.sin(t) * 0.5 + 0.5) * 0.85).toFloat()
-                    onMouthAmplitude(amp)
-                    delay(45)
+        playbackJob = scope.launch(Dispatchers.IO) {
+            try {
+                val synth = sherpa.synthesize(text)
+                if (!isActive || playbackGeneration.get() != myGen) return@launch
+
+                if (synth != null && synth.samples.isNotEmpty()) {
+                    playFloatPcmWithRms(synth.samples, synth.sampleRate, myGen)
+                } else if (fallbackTtsReady) {
+                    val done = CompletableDeferred<Unit>()
+                    activeTtsDeferred = done
+                    val uttId = "zbit_utt_$myGen"
+                    fallbackTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, uttId)
+
+                    // Animación sincronizada hasta que UtteranceProgressListener avise fin real
+                    val maxWaitMs = (text.length * 140L).coerceIn(2500L, 18000L)
+                    withTimeoutOrNull(maxWaitMs) {
+                        var tick = 0L
+                        while (isActive && playbackGeneration.get() == myGen && !done.isCompleted) {
+                            val amp = ((kotlin.math.sin(tick * 0.45) * 0.5 + 0.5) * 0.85).toFloat()
+                            onMouthAmplitude(amp)
+                            tick++
+                            kotlinx.coroutines.delay(45L)
+                        }
+                    }
+                    if (activeTtsDeferred === done) {
+                        activeTtsDeferred = null
+                    }
+                }
+            } finally {
+                if (playbackGeneration.get() == myGen) {
+                    onMouthAmplitude(0f)
+                    isSpeaking.set(false)
+                    lastSpeakEndMs.set(System.currentTimeMillis())
+                    onSpeakingStateChanged(false)
                 }
             }
-
-            onMouthAmplitude(0f)
-            isSpeaking.set(false)
-            lastSpeakEndMs.set(System.currentTimeMillis())
-            onSpeakingStateChanged(false)
         }
     }
 
-    private fun playFloatPcmWithRms(samples: FloatArray, sampleRate: Int) {
+    private fun playFloatPcmWithRms(samples: FloatArray, sampleRate: Int, gen: Long) {
         val minBuf = AudioTrack.getMinBufferSize(
             sampleRate,
             AudioFormat.CHANNEL_OUT_MONO,
@@ -187,48 +275,74 @@ class AudioPipeline(
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
 
-        audioTrack = track
+        synchronized(audioLock) {
+            if (playbackGeneration.get() != gen) {
+                runCatching { track.release() }
+                return
+            }
+            audioTrack = track
+        }
+
         track.play()
 
         val chunkSize = 512
         val pcmChunk = ShortArray(chunkSize)
         var offset = 0
 
-        while (offset < samples.size && isSpeaking.get()) {
-            val count = minOf(chunkSize, samples.size - offset)
-            var sumSq = 0f
-            for (i in 0 until count) {
-                val s = samples[offset + i].coerceIn(-1f, 1f)
-                pcmChunk[i] = (s * 32767f).toInt().toShort()
-                sumSq += s * s
+        try {
+            while (offset < samples.size && isSpeaking.get() && playbackGeneration.get() == gen) {
+                val count = minOf(chunkSize, samples.size - offset)
+                var sumSq = 0f
+                for (i in 0 until count) {
+                    val s = samples[offset + i].coerceIn(-1f, 1f)
+                    pcmChunk[i] = (s * 32767f).toInt().toShort()
+                    sumSq += s * s
+                }
+                val rms = sqrt(sumSq / count)
+                onMouthAmplitude((rms * 4.8f).coerceIn(0f, 1f))
+                track.write(pcmChunk, 0, count)
+                offset += count
             }
-            val rms = sqrt(sumSq / count)
-            onMouthAmplitude((rms * 4.8f).coerceIn(0f, 1f))
-            track.write(pcmChunk, 0, count)
-            offset += count
+        } finally {
+            synchronized(audioLock) {
+                if (audioTrack === track) {
+                    audioTrack = null
+                }
+            }
+            runCatching {
+                track.pause()
+                track.flush()
+                track.stop()
+                track.release()
+            }
         }
-
-        runCatching {
-            track.stop()
-            track.release()
-        }
-        audioTrack = null
     }
 
     fun abortSpeaking() {
+        playbackGeneration.incrementAndGet()
         val wasSpeaking = isSpeaking.getAndSet(false)
         if (wasSpeaking) {
             lastSpeakEndMs.set(System.currentTimeMillis())
         }
         playbackJob?.cancel()
-        runCatching {
-            audioTrack?.pause()
-            audioTrack?.flush()
-            audioTrack?.stop()
-            audioTrack?.release()
+        playbackJob = null
+
+        val trackToStop: AudioTrack?
+        synchronized(audioLock) {
+            trackToStop = audioTrack
+            audioTrack = null
         }
-        audioTrack = null
-        fallbackTts?.stop()
+        runCatching {
+            trackToStop?.pause()
+            trackToStop?.flush()
+            trackToStop?.stop()
+            trackToStop?.release()
+        }
+
+        activeTtsDeferred?.complete(Unit)
+        activeTtsDeferred = null
+        runCatching { fallbackTts?.stop() }
+
         onMouthAmplitude(0f)
         onSpeakingStateChanged(false)
     }
@@ -236,12 +350,14 @@ class AudioPipeline(
     fun release() {
         abortSpeaking()
         captureJob?.cancel()
+        captureJob = null
         runCatching {
             audioRecord?.stop()
             audioRecord?.release()
         }
         audioRecord = null
-        fallbackTts?.shutdown()
+        runCatching { fallbackTts?.shutdown() }
+        fallbackTts = null
         audioManager.mode = AudioManager.MODE_NORMAL
     }
 }
