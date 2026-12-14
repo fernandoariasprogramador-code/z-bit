@@ -29,6 +29,7 @@ class FaceTrackerManager(
     private val executor = Executors.newSingleThreadExecutor()
     private val latestJpegRef = AtomicReference<ByteArray?>(null)
     private var lastFrameCaptureMs = 0L
+    private var lastAnalysisMs = 0L
     private var lastFaceSeenMs = 0L
     private var wasLocked = false
 
@@ -71,6 +72,14 @@ class FaceTrackerManager(
             return
         }
 
+        val nowStart = System.currentTimeMillis()
+        // Limita análisis a ~8 FPS para liberar CPU al motor Whisper/Piper en Moto G8
+        if (nowStart - lastAnalysisMs < 120L) {
+            imageProxy.close()
+            return
+        }
+        lastAnalysisMs = nowStart
+
         val rotation = imageProxy.imageInfo.rotationDegrees
         val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
 
@@ -99,7 +108,7 @@ class FaceTrackerManager(
             }
             .addOnCompleteListener {
                 val now = System.currentTimeMillis()
-                if (now - lastFrameCaptureMs > 1200L) {
+                if (now - lastFrameCaptureMs > 2500L) {
                     lastFrameCaptureMs = now
                     latestJpegRef.set(imageProxyToSmallJpeg(imageProxy))
                 }

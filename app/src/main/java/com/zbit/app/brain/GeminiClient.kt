@@ -23,8 +23,8 @@ import java.util.concurrent.TimeUnit
 class GeminiClient {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
         .build()
 
     private val json = Json {
@@ -44,9 +44,11 @@ class GeminiClient {
     """.trimIndent()
 
     private val offlineReplies = listOf(
-        "Estoy en modo local ahora mismo. Podes pedirme la hora, la fecha, la bateria, un chiste o cambiar mis emociones.",
-        "Por ahora respondo con mi cerebro local. Proba decirme guiname, ponete feliz, o preguntame la hora.",
-        "Funciono sin internet con mis comandos locales. Decime que necesitas y te ayudo."
+        "Mmm, interesante lo que decís. ¿Querés que te cuente un chiste o la hora?",
+        "Te escucho atento. Por ahora no tengo esa respuesta a mano, pero decime otra cosa.",
+        "Buena pregunta. Todavía estoy aprendiendo sobre eso.",
+        "Jaja, me gusta charlar con vos. ¿Querés saber cuánta batería me queda?",
+        "No estoy seguro de eso, pero puedo cambiar de emoción si me lo pedís."
     )
     private var offlineReplyIndex = 0
 
@@ -56,7 +58,7 @@ class GeminiClient {
             val reply = offlineReplies[offlineReplyIndex % offlineReplies.size]
             offlineReplyIndex++
             return@withContext GeminiReply(
-                emocion = "feliz",
+                emocion = "pensando",
                 texto = reply
             )
         }

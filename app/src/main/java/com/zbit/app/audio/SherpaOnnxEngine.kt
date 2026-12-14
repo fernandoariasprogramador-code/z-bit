@@ -84,7 +84,7 @@ class SherpaOnnxEngine(private val context: Context) {
                     task = "transcribe"
                 ),
                 tokens = tokens.absolutePath,
-                numThreads = 2,
+                numThreads = 4,
                 provider = "cpu"
             )
         )
@@ -108,7 +108,7 @@ class SherpaOnnxEngine(private val context: Context) {
                     tokens = tokensFile.absolutePath,
                     dataDir = dataDir.absolutePath
                 ),
-                numThreads = 2,
+                numThreads = 4,
                 provider = "cpu"
             )
         )
@@ -166,8 +166,8 @@ class SherpaOnnxEngine(private val context: Context) {
         if (entries.isEmpty()) {
             if (!outDir.exists()) {
                 outDir.parentFile?.mkdirs()
-                context.assets.open(assetPath).use { input ->
-                    outDir.outputStream().use { output -> input.copyTo(output) }
+                context.assets.open(assetPath).buffered(64 * 1024).use { input ->
+                    outDir.outputStream().buffered(64 * 1024).use { output -> input.copyTo(output) }
                 }
             }
         } else {

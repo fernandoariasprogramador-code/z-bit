@@ -333,7 +333,7 @@
       ctx.quadraticCurveTo(cx, browY - 14, cx + 32, browY + tilt * 0.4);
       ctx.stroke();
 
-      if ((!isLeft && emotion === 'wink') || emotion === 'happy') {
+      if (!isLeft && emotion === 'wink') {
         ctx.lineWidth = 7;
         ctx.beginPath();
         ctx.moveTo(cx - 28, cy + 4);

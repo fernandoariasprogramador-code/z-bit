@@ -94,8 +94,22 @@ class LocalRouter(private val context: Context) {
             text.contains("gracias") -> {
                 LocalRouteResult(Emotion.WINK, "De nada, cuando quieras.")
             }
-            text.startsWith("hola") || text.startsWith("buenas") || text.startsWith("buen dia") || text.contains("hola zbit") || text.contains("hola z bit") -> {
-                LocalRouteResult(Emotion.WINK, "Hola! Aca Z-BIT listo para charlar.")
+            text.contains("te quiero") || text.contains("sos lindo") || text.contains("me caes bien") || text.contains("sos crack") -> {
+                LocalRouteResult(Emotion.HAPPY, "Aww, gracias. Vos tambien me caes genial.")
+            }
+            text.contains("aburrido") || text.contains("que hacemos") -> {
+                val joke = jokes[jokeIndex % jokes.size]
+                jokeIndex++
+                LocalRouteResult(Emotion.HAPPY, "Para cortar el aburrimiento, ahi va un chiste: $joke")
+            }
+            text.contains("chau") || text.contains("nos vemos") || text.contains("hasta luego") -> {
+                LocalRouteResult(Emotion.WINK, "Nos vemos pronto. Aca voy a estar.")
+            }
+            text.contains("que haces") -> {
+                LocalRouteResult(Emotion.NEUTRAL, "Aca estoy, mirandote y listo para charlar.")
+            }
+            text.startsWith("hola") || text.startsWith("buenas") || text.startsWith("buen dia") || text.contains("hola zbit") || text.contains("hola z bit") || text.contains("que tal") -> {
+                LocalRouteResult(Emotion.HAPPY, "Hola! Aca Z-BIT listo para charlar.")
             }
             else -> null
         }

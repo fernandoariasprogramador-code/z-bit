@@ -25,7 +25,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -75,7 +74,7 @@ fun ZBitFaceScreen(
     LaunchedEffect(state.emotion) {
         while (true) {
             delay(Random.nextLong(2500L, 5500L))
-            if (state.emotion == Emotion.NEUTRAL || state.emotion == Emotion.LISTENING || state.emotion == Emotion.THINKING) {
+            if (state.emotion == Emotion.NEUTRAL || state.emotion == Emotion.HAPPY || state.emotion == Emotion.LISTENING || state.emotion == Emotion.THINKING) {
                 blinkProgress = 1f
                 delay(120L)
                 blinkProgress = 0f
@@ -279,8 +278,8 @@ private fun DrawScope.drawZBitEye(
     drawPath(browPath, CyanGlow, style = Stroke(width = 18f, cap = StrokeCap.Round))
     drawPath(browPath, CyanCore, style = Stroke(width = 9f, cap = StrokeCap.Round))
 
-    // Ojo guiñado (derecho en WINK) o feliz cerrado
-    if ((!isLeft && emotion == Emotion.WINK) || emotion == Emotion.HAPPY) {
+    // Solo ojo derecho guiñado en WINK (HAPPY ahora mantiene ojos abiertos y expresivos)
+    if (!isLeft && emotion == Emotion.WINK) {
         val winkPath = Path().apply {
             moveTo(center.x - 46f, center.y + 8f)
             quadraticBezierTo(center.x, center.y - 34f, center.x + 46f, center.y + 8f)
@@ -327,22 +326,29 @@ private fun DrawScope.drawZBitEye(
     // Ojo abierto estilo Z-BIT con halo + iris + pupila
     val eyeW = when (emotion) {
         Emotion.SURPRISED -> 118f
+        Emotion.HAPPY -> 114f
         Emotion.LISTENING -> 114f
         else -> 108f
     }
     val baseH = when (emotion) {
         Emotion.SURPRISED -> 134f
         Emotion.ANGRY -> 88f
+        Emotion.HAPPY -> 104f
         Emotion.LISTENING -> 118f
         else -> 112f
     }
     val eyeH = (baseH * (1f - blink)).coerceAtLeast(12f)
     val haloPulse = if (emotion == Emotion.LISTENING) 1f + sin(clockMs * 0.008f) * 0.14f else 1f
 
-    // Halo
+    // Halo optimizado (círculos translúcidos sin alojar Brush en cada frame)
     drawCircle(
-        brush = Brush.radialGradient(listOf(CyanGlow, Color.Transparent), center, eyeW * haloPulse),
-        radius = eyeW * haloPulse,
+        color = CyanGlow.copy(alpha = 0.14f),
+        radius = eyeW * 0.96f * haloPulse,
+        center = center
+    )
+    drawCircle(
+        color = CyanGlow.copy(alpha = 0.24f),
+        radius = eyeW * 0.74f * haloPulse,
         center = center
     )
 
@@ -368,10 +374,18 @@ private fun DrawScope.drawZBitEye(
         )
         // Brillo especular
         drawCircle(
-            color = Color.White.copy(alpha = 0.9f),
+            color = Color.White.copy(alpha = 0.92f),
             radius = 9f,
             center = Offset(pupilCenter.x + 11f, pupilCenter.y - 11f)
         )
+        // Destello alegre extra cuando está feliz (ojos bien abiertos y vivos)
+        if (emotion == Emotion.HAPPY) {
+            drawCircle(
+                color = Color.White.copy(alpha = 0.7f),
+                radius = 4.5f,
+                center = Offset(pupilCenter.x - 10f, pupilCenter.y + 9f)
+            )
+        }
     }
 }
 

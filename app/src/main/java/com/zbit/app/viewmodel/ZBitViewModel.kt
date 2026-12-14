@@ -103,7 +103,7 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 audioPipeline?.speak(local.replyText)
-                scheduleReturnToNeutral(4500L)
+                scheduleReturnToNeutral(3200L)
                 return@launch
             }
 
@@ -116,7 +116,7 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
             val targetEmotion = Emotion.fromApiString(reply.emocion)
             _uiState.update { it.copy(emotion = targetEmotion) }
             audioPipeline?.speak(reply.texto)
-            scheduleReturnToNeutral(6000L)
+            scheduleReturnToNeutral(4000L)
         }
     }
 

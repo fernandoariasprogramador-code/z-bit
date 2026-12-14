@@ -120,8 +120,10 @@ class AudioPipeline(
 
         captureJob = scope.launch(Dispatchers.IO) {
             val shortBuf = ShortArray(512)
+            val floatBuf = FloatArray(512)
             var wasSpeakingDetected = false
             var echoGateWasActive = false
+            var bargeInStreak = 0
 
             // Fallback energético en caso de no tener silero_vad.onnx
             val fallbackBuffer = ArrayList<Float>(16000 * 6)
@@ -131,13 +133,53 @@ class AudioPipeline(
                 val read = record.read(shortBuf, 0, shortBuf.size)
                 if (read <= 0) continue
 
-                // Compuerta anti-eco: ignora el micrófono mientras habla + 350 ms de cola
+                var sumSq = 0f
+                for (i in 0 until read) {
+                    val v = shortBuf[i] / 32768f
+                    floatBuf[i] = v
+                    sumSq += v * v
+                }
+                val rms = sqrt(sumSq / read)
+
+                // Mientras habla: permite interrupción por voz (barge-in) solo si la voz
+                // del usuario supera claramente el eco del parlante durante ~4 frames seguidos.
                 val now = System.currentTimeMillis()
-                if (isSpeaking.get() || (now - lastSpeakEndMs.get()) < 350L) {
+                if (isSpeaking.get()) {
+                    if (rms > 0.24f) {
+                        bargeInStreak++
+                        if (bargeInStreak >= 4) {
+                            bargeInStreak = 0
+                            abortSpeaking()
+                            wasSpeakingDetected = true
+                            echoGateWasActive = false
+                            runCatching { sherpa.vad?.reset() }
+                            onSpeechStart()
+                            val vad = sherpa.vad
+                            if (vad != null) {
+                                val chunk = if (read == floatBuf.size) floatBuf else floatBuf.copyOf(read)
+                                vad.acceptWaveform(chunk)
+                            } else {
+                                fallbackBuffer.clear()
+                                fallbackSilenceFrames = 0
+                                for (i in 0 until read) fallbackBuffer.add(floatBuf[i])
+                            }
+                            continue
+                        }
+                    } else {
+                        bargeInStreak = 0
+                    }
                     echoGateWasActive = true
                     wasSpeakingDetected = false
                     fallbackBuffer.clear()
                     fallbackSilenceFrames = 0
+                    continue
+                }
+
+                bargeInStreak = 0
+
+                // Cola corta anti-eco (220 ms) tras dejar de hablar para no transcribir su propia voz
+                if ((now - lastSpeakEndMs.get()) < 220L) {
+                    echoGateWasActive = true
                     continue
                 }
 
@@ -147,14 +189,7 @@ class AudioPipeline(
                     runCatching { sherpa.vad?.reset() }
                 }
 
-                // Usar SIEMPRE un slice exacto del tamaño leído para no mezclar muestras viejas
-                val floatChunk = FloatArray(read)
-                var sumSq = 0f
-                for (i in 0 until read) {
-                    val v = shortBuf[i] / 32768f
-                    floatChunk[i] = v
-                    sumSq += v * v
-                }
+                val floatChunk = if (read == floatBuf.size) floatBuf else floatBuf.copyOf(read)
 
                 val vad = sherpa.vad
                 if (vad != null) {
@@ -175,26 +210,25 @@ class AudioPipeline(
                     }
                 } else {
                     // Captura de respaldo por energía si no está cargado silero_vad.onnx
-                    val rms = sqrt(sumSq / read)
                     if (!wasSpeakingDetected) {
                         if (rms > 0.045f) {
                             wasSpeakingDetected = true
                             fallbackSilenceFrames = 0
                             fallbackBuffer.clear()
                             onSpeechStart()
-                            for (s in floatChunk) fallbackBuffer.add(s)
+                            for (i in 0 until read) fallbackBuffer.add(floatBuf[i])
                         }
                     } else {
-                        for (s in floatChunk) {
-                            if (fallbackBuffer.size < 16000 * 8) fallbackBuffer.add(s)
+                        for (i in 0 until read) {
+                            if (fallbackBuffer.size < 16000 * 8) fallbackBuffer.add(floatBuf[i])
                         }
                         if (rms < 0.022f) {
                             fallbackSilenceFrames++
                         } else {
                             fallbackSilenceFrames = 0
                         }
-                        // ~0.7 s de silencio (22 frames de 512 muestras a 16 kHz) cierra la frase
-                        if (fallbackSilenceFrames >= 22 || fallbackBuffer.size >= 16000 * 8) {
+                        // ~0.6 s de silencio (18 frames de 512 muestras a 16 kHz) cierra la frase
+                        if (fallbackSilenceFrames >= 18 || fallbackBuffer.size >= 16000 * 8) {
                             wasSpeakingDetected = false
                             fallbackSilenceFrames = 0
                             if (fallbackBuffer.size >= 4800) {
@@ -273,6 +307,7 @@ class AudioPipeline(
             )
             .setBufferSizeInBytes(minBuf)
             .setTransferMode(AudioTrack.MODE_STREAM)
+            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             .build()
 
         synchronized(audioLock) {
