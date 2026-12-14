@@ -3,6 +3,7 @@ package com.zbit.app.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.zbit.app.BuildConfig
 import com.zbit.app.audio.AudioPipeline
 import com.zbit.app.audio.SherpaOnnxEngine
 import com.zbit.app.brain.GeminiClient
@@ -31,10 +32,13 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
     private var resetEmotionJob: Job? = null
 
     init {
+        val mode = if (BuildConfig.GEMINI_API_KEY.isNotBlank()) "GEMINI" else "OFFLINE"
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update {
                 it.copy(
                     batteryLevel = localRouter.getBatteryPercent(),
+                    motorLabel = "INIT",
+                    modeLabel = mode,
                     statusLabel = "CARGANDO MOTOR DE VOZ..."
                 )
             }
@@ -42,6 +46,8 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     modelsReady = ready,
+                    motorLabel = if (ready) "SHERPA" else "TTS",
+                    modeLabel = mode,
                     statusLabel = if (ready) "CORE-OS v1.4 // SHERPA OK" else "CORE-OS v1.4 // MODO LIGERO"
                 )
             }

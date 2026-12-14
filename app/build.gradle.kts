@@ -13,6 +13,9 @@ val localProps = Properties().apply {
     }
 }
 val geminiApiKey = localProps.getProperty("GEMINI_API_KEY") ?: System.getenv("GEMINI_API_KEY") ?: ""
+val safeGeminiKey = geminiApiKey
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
 
 android {
     namespace = "com.zbit.app"
@@ -25,7 +28,7 @@ android {
         versionCode = 1
         versionName = "1.4.0"
 
-        buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
+        buildConfigField("String", "GEMINI_API_KEY", "\"$safeGeminiKey\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a")

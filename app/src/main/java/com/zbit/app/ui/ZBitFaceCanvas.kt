@@ -17,7 +17,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -56,20 +58,23 @@ fun ZBitFaceScreen(
 ) {
     var blinkProgress by remember { mutableFloatStateOf(0f) }
     var animClockMs by remember { mutableLongStateOf(0L) }
+    val currentOnPetting by rememberUpdatedState(onPetting)
+    val currentOnTapInterrupt by rememberUpdatedState(onTapInterrupt)
 
-    // Reloj suave para ondas de boca y espirales
+    // Reloj sincronizado a VSync (60 FPS fluidos en Moto G8)
     LaunchedEffect(Unit) {
-        val start = System.currentTimeMillis()
+        val start = withFrameMillis { it }
         while (true) {
-            animClockMs = System.currentTimeMillis() - start
-            delay(16L)
+            withFrameMillis { frameTimeMs ->
+                animClockMs = frameTimeMs - start
+            }
         }
     }
 
-    // Parpadeo natural aleatorio
+    // Parpadeo natural aleatorio (2.5 a 5.5 s)
     LaunchedEffect(state.emotion) {
         while (true) {
-            delay(Random.nextLong(2400L, 5400L))
+            delay(Random.nextLong(2500L, 5500L))
             if (state.emotion == Emotion.NEUTRAL || state.emotion == Emotion.LISTENING || state.emotion == Emotion.THINKING) {
                 blinkProgress = 1f
                 delay(120L)
@@ -104,18 +109,19 @@ fun ZBitFaceScreen(
             .fillMaxSize()
             .background(BgDeep)
             .pointerInput(Unit) {
-                detectTapGestures(onTap = { onTapInterrupt() })
+                detectTapGestures(onTap = { currentOnTapInterrupt() })
             }
             .pointerInput(Unit) {
                 var accumDrag = 0f
                 detectHorizontalDragGestures(
                     onDragEnd = { accumDrag = 0f },
+                    onDragCancel = { accumDrag = 0f },
                     onHorizontalDrag = { change, dragAmount ->
                         if (change.position.y < size.height * 0.35f) {
                             accumDrag += abs(dragAmount)
                             if (accumDrag > 140f) {
                                 accumDrag = 0f
-                                onPetting()
+                                currentOnPetting()
                             }
                         }
                     }
@@ -126,9 +132,10 @@ fun ZBitFaceScreen(
             drawHudBackground(state.batteryLevel)
 
             val cx = size.width / 2f
-            val eyeY = size.height * 0.42f + smoothGazeY * 26f
+            val eyeY = size.height * 0.42f + smoothGazeY * (size.height * 0.032f)
             val eyeSpacing = size.width * 0.22f
-            val gazeShiftX = smoothGazeX * 34f
+            // Rango de seguimiento amplio (~11.5% del ancho en pantalla HD+ vertical)
+            val gazeShiftX = smoothGazeX * (size.width * 0.115f)
 
             // Ojo izquierdo
             drawZBitEye(
@@ -154,24 +161,25 @@ fun ZBitFaceScreen(
 
             // Sonrojo estilo Z-BIT (líneas diagonales cian bajo los ojos)
             if (state.emotion == Emotion.WINK || state.emotion == Emotion.HAPPY || state.emotion == Emotion.NEUTRAL) {
-                drawBlush(Offset(cx - eyeSpacing * 1.15f + gazeShiftX * 0.5f, eyeY + 84f))
-                drawBlush(Offset(cx + eyeSpacing * 1.15f + gazeShiftX * 0.5f, eyeY + 84f))
+                drawBlush(Offset(cx - eyeSpacing * 1.15f + gazeShiftX * 0.65f, eyeY + 84f))
+                drawBlush(Offset(cx + eyeSpacing * 1.15f + gazeShiftX * 0.65f, eyeY + 84f))
             }
 
             // Boca dinámica sincronizada a RMS
             drawZBitMouth(
-                center = Offset(cx + gazeShiftX * 0.35f, size.height * 0.59f + smoothGazeY * 12f),
+                center = Offset(cx + gazeShiftX * 0.35f, size.height * 0.59f + smoothGazeY * 14f),
                 openness = smoothMouth,
                 emotion = state.emotion,
                 clockMs = animClockMs
             )
         }
 
-        // Pie de HUD estilo Z-BIT // CORE-OS v1.4
+        // Pie de HUD minimalista monoespaciado
+        val faceTag = if (state.faceLocked) "LOCK" else "SCAN"
         Text(
-            text = "Z-BIT // ${state.statusLabel}",
+            text = "Z-BIT // CORE-OS · ${state.motorLabel} · ${state.modeLabel} · FACE: $faceTag",
             color = Color(0xAA7CEEFF),
-            fontSize = 11.sp,
+            fontSize = 10.sp,
             fontFamily = FontFamily.Monospace,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -215,9 +223,10 @@ private fun DrawScope.drawHudBackground(batteryLevel: Int) {
     }
 
     // Ícono de batería arriba a la derecha
+    val clampedBattery = batteryLevel.coerceIn(0, 100)
     val batW = 46f
     val batH = 20f
-    val batX = size.width - pad - batW - 18f
+    val batX = size.width - pad - batW - 22f
     val batY = pad + 14f
     drawRoundRect(
         color = HudAccent,
@@ -226,10 +235,16 @@ private fun DrawScope.drawHudBackground(batteryLevel: Int) {
         cornerRadius = CornerRadius(4f, 4f),
         style = Stroke(width = 2.5f)
     )
+    // Terminal positivo de la batería
     drawRect(
-        color = CyanCore.copy(alpha = 0.75f),
+        color = HudAccent,
+        topLeft = Offset(batX + batW + 2f, batY + 6f),
+        size = Size(4f, 8f)
+    )
+    drawRect(
+        color = if (clampedBattery <= 15) Color(0xFFFF6B6B) else CyanCore.copy(alpha = 0.78f),
         topLeft = Offset(batX + 4f, batY + 4f),
-        size = Size((batW - 8f) * (batteryLevel / 100f), batH - 8f)
+        size = Size((batW - 8f) * (clampedBattery / 100f), batH - 8f)
     )
 }
 
@@ -243,11 +258,18 @@ private fun DrawScope.drawZBitEye(
     clockMs: Long
 ) {
     // Ceja expresiva arriba del ojo
-    val browY = center.y - 84f
+    val browY = when (emotion) {
+        Emotion.SURPRISED -> center.y - 98f
+        Emotion.THINKING -> center.y - (if (isLeft) 78f else 96f)
+        Emotion.ANGRY -> center.y - 72f
+        Emotion.SLEEPY -> center.y - 68f
+        else -> center.y - 84f
+    }
     val browTilt = when (emotion) {
-        Emotion.ANGRY -> if (isLeft) 22f else -22f
-        Emotion.SURPRISED -> -16f
+        Emotion.ANGRY -> if (isLeft) 28f else -28f
+        Emotion.SURPRISED -> -12f
         Emotion.WINK -> if (!isLeft) 16f else -10f
+        Emotion.THINKING -> if (isLeft) 10f else -14f
         else -> 0f
     }
     val browPath = Path().apply {
@@ -269,13 +291,27 @@ private fun DrawScope.drawZBitEye(
     }
 
     if (emotion == Emotion.SLEEPY) {
-        drawLine(CyanGlow, Offset(center.x - 48f, center.y), Offset(center.x + 48f, center.y), 20f, StrokeCap.Round)
-        drawLine(CyanCore, Offset(center.x - 48f, center.y), Offset(center.x + 48f, center.y), 10f, StrokeCap.Round)
+        val breathe = sin(clockMs * 0.0025f) * 3f
+        val sleepPath = Path().apply {
+            moveTo(center.x - 48f, center.y + breathe)
+            quadraticBezierTo(center.x, center.y + 12f + breathe, center.x + 48f, center.y + breathe)
+        }
+        drawPath(sleepPath, CyanGlow, style = Stroke(width = 20f, cap = StrokeCap.Round))
+        drawPath(sleepPath, CyanCore, style = Stroke(width = 10f, cap = StrokeCap.Round))
         return
     }
 
     if (emotion == Emotion.DIZZY) {
         val angle = (clockMs * 0.01f) * (if (isLeft) 1f else -1f)
+        drawArc(
+            color = CyanGlow,
+            startAngle = (angle * 180f / PI).toFloat(),
+            sweepAngle = 250f,
+            useCenter = false,
+            topLeft = Offset(center.x - 42f, center.y - 42f),
+            size = Size(84f, 84f),
+            style = Stroke(width = 20f, cap = StrokeCap.Round)
+        )
         drawArc(
             color = CyanCore,
             startAngle = (angle * 180f / PI).toFloat(),
@@ -289,14 +325,24 @@ private fun DrawScope.drawZBitEye(
     }
 
     // Ojo abierto estilo Z-BIT con halo + iris + pupila
-    val eyeW = if (emotion == Emotion.SURPRISED) 118f else 108f
-    val baseH = if (emotion == Emotion.SURPRISED) 132f else 112f
+    val eyeW = when (emotion) {
+        Emotion.SURPRISED -> 118f
+        Emotion.LISTENING -> 114f
+        else -> 108f
+    }
+    val baseH = when (emotion) {
+        Emotion.SURPRISED -> 134f
+        Emotion.ANGRY -> 88f
+        Emotion.LISTENING -> 118f
+        else -> 112f
+    }
     val eyeH = (baseH * (1f - blink)).coerceAtLeast(12f)
+    val haloPulse = if (emotion == Emotion.LISTENING) 1f + sin(clockMs * 0.008f) * 0.14f else 1f
 
     // Halo
     drawCircle(
-        brush = Brush.radialGradient(listOf(CyanGlow, Color.Transparent), center, eyeW),
-        radius = eyeW,
+        brush = Brush.radialGradient(listOf(CyanGlow, Color.Transparent), center, eyeW * haloPulse),
+        radius = eyeW * haloPulse,
         center = center
     )
 
@@ -308,19 +354,23 @@ private fun DrawScope.drawZBitEye(
         cornerRadius = CornerRadius(42f, 42f)
     )
 
-    // Pupila oscura desplazada según mirada (solo si no está parpadeando)
+    // Pupila oscura desplazada según mirada (~26 px horizontal mínimo requerido)
     if (eyeH > 38f) {
-        val pupilCenter = Offset(center.x + gazeX * 14f, center.y + gazeY * 12f)
+        val thinkShiftX = if (emotion == Emotion.THINKING) 10f else 0f
+        val thinkShiftY = if (emotion == Emotion.THINKING) -12f else 0f
+        val rawPx = (gazeX * 26f + thinkShiftX).coerceIn(-eyeW * 0.24f, eyeW * 0.24f)
+        val rawPy = (gazeY * 20f + thinkShiftY).coerceIn(-eyeH * 0.22f, eyeH * 0.22f)
+        val pupilCenter = Offset(center.x + rawPx, center.y + rawPy)
         drawCircle(
             color = BgDeep,
-            radius = 28f,
+            radius = if (emotion == Emotion.SURPRISED) 22f else 28f,
             center = pupilCenter
         )
         // Brillo especular
         drawCircle(
             color = Color.White.copy(alpha = 0.9f),
             radius = 9f,
-            center = Offset(pupilCenter.x + 12f, pupilCenter.y - 12f)
+            center = Offset(pupilCenter.x + 11f, pupilCenter.y - 11f)
         )
     }
 }
