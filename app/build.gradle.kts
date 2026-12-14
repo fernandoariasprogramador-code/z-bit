@@ -25,7 +25,7 @@ android {
         versionCode = 1
         versionName = "1.4.0"
 
-        buildConfigField("String", "GEMINI_API_KEY", ""$geminiApiKey"")
+        buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a")
