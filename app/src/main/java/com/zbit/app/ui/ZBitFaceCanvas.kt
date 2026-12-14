@@ -1,8 +1,11 @@
 package com.zbit.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,6 +66,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -238,6 +243,45 @@ fun ZBitFaceScreen(
                     }
                 }
         )
+
+        // Burbuja temporal con lo que entendió Whisper y a dónde se envió
+        AnimatedVisibility(
+            visible = state.lastTranscript.isNotBlank(),
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 22.dp)
+                .padding(bottom = 52.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .background(HudSurface.copy(alpha = 0.88f), RoundedCornerShape(12.dp))
+                    .border(1.dp, HudAccent, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (state.lastTranscriptRoute.isNotBlank()) {
+                    Text(
+                        text = state.lastTranscriptRoute,
+                        color = CyanCore.copy(alpha = 0.85f),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                Text(
+                    text = "“${state.lastTranscript}”",
+                    color = Color(0xFFD6FCFF),
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
 
         // Pie de HUD minimalista monoespaciado
         val faceTag = if (state.faceLocked) "LOCK" else "SCAN"

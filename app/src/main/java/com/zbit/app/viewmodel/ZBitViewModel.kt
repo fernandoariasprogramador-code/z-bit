@@ -31,6 +31,7 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
     private var audioPipeline: AudioPipeline? = null
     private var latestFrameProvider: (() -> ByteArray?)? = null
     private var resetEmotionJob: Job? = null
+    private var clearTranscriptJob: Job? = null
 
     init {
         val mode = currentModeLabel()
@@ -146,9 +147,12 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         emotion = local.emotion,
-                        batteryLevel = localRouter.getBatteryPercent()
+                        batteryLevel = localRouter.getBatteryPercent(),
+                        lastTranscript = transcript,
+                        lastTranscriptRoute = "LOCAL"
                     )
                 }
+                scheduleClearTranscript(8000L)
                 audioPipeline?.speak(local.replyText)
                 scheduleReturnToNeutral(3200L)
                 return@launch
@@ -158,6 +162,19 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
             val jpeg = if (localRouter.needsVisualContext(transcript)) {
                 latestFrameProvider?.invoke()
             } else null
+
+            val routeTag = when {
+                !apiKeyStore.hasEffectiveApiKey() -> "OFFLINE"
+                jpeg != null -> "GEMINI + FOTO"
+                else -> "GEMINI"
+            }
+            _uiState.update {
+                it.copy(
+                    lastTranscript = transcript,
+                    lastTranscriptRoute = routeTag
+                )
+            }
+            scheduleClearTranscript(8000L)
 
             val reply = geminiClient.ask(transcript, jpeg)
             val targetEmotion = Emotion.fromApiString(reply.emocion)
@@ -203,6 +220,14 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
             if (!_uiState.value.isSpeaking && !_uiState.value.isListening) {
                 _uiState.update { it.copy(emotion = Emotion.NEUTRAL) }
             }
+        }
+    }
+
+    private fun scheduleClearTranscript(delayMs: Long) {
+        clearTranscriptJob?.cancel()
+        clearTranscriptJob = viewModelScope.launch {
+            delay(delayMs)
+            _uiState.update { it.copy(lastTranscript = "", lastTranscriptRoute = "") }
         }
     }
 

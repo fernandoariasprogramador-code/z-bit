@@ -45,7 +45,9 @@ data class ZBitUiState(
     val modelsReady: Boolean = false,
     val showApiKeyDialog: Boolean = false,
     val storedApiKey: String = "",
-    val geminiModel: String = "gemini-3.5-flash-lite"
+    val geminiModel: String = "gemini-3.5-flash-lite",
+    val lastTranscript: String = "",
+    val lastTranscriptRoute: String = ""
 )
 
 @Serializable
