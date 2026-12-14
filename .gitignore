@@ -23,4 +23,5 @@ app/src/main/assets/models/*.onnx
 app/src/main/assets/models/*.bin
 app/src/main/assets/models/*.tar.bz2
 app/src/main/assets/models/whisper-tiny/
+app/src/main/assets/models/whisper-base/
 app/src/main/assets/models/piper-es/

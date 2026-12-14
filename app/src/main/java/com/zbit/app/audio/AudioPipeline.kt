@@ -109,7 +109,7 @@ class AudioPipeline(
         ).coerceAtLeast(2048)
 
         val record = AudioRecord(
-            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
             sampleRate,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
@@ -125,8 +125,10 @@ class AudioPipeline(
             var echoGateWasActive = false
             var bargeInStreak = 0
 
-            // Fallback energético en caso de no tener silero_vad.onnx
+            // Fallback energético en caso de no tener silero_vad.onnx (con pre-roll para no recortar el inicio)
             val fallbackBuffer = ArrayList<Float>(16000 * 6)
+            val preRollFrames = ArrayDeque<FloatArray>()
+            val maxPreRollFrames = 12 // ~384 ms de contexto previo a 16 kHz / 512 muestras
             var fallbackSilenceFrames = 0
 
             while (isActive) {
@@ -160,6 +162,7 @@ class AudioPipeline(
                                 vad.acceptWaveform(chunk)
                             } else {
                                 fallbackBuffer.clear()
+                                preRollFrames.clear()
                                 fallbackSilenceFrames = 0
                                 for (i in 0 until read) fallbackBuffer.add(floatBuf[i])
                             }
@@ -171,6 +174,7 @@ class AudioPipeline(
                     echoGateWasActive = true
                     wasSpeakingDetected = false
                     fallbackBuffer.clear()
+                    preRollFrames.clear()
                     fallbackSilenceFrames = 0
                     continue
                 }
@@ -209,26 +213,35 @@ class AudioPipeline(
                         }
                     }
                 } else {
-                    // Captura de respaldo por energía si no está cargado silero_vad.onnx
+                    // Captura de respaldo por energía con pre-roll si no está cargado silero_vad.onnx
                     if (!wasSpeakingDetected) {
-                        if (rms > 0.045f) {
+                        if (rms > 0.032f) {
                             wasSpeakingDetected = true
                             fallbackSilenceFrames = 0
                             fallbackBuffer.clear()
+                            preRollFrames.forEach { frame ->
+                                for (s in frame) fallbackBuffer.add(s)
+                            }
+                            preRollFrames.clear()
                             onSpeechStart()
                             for (i in 0 until read) fallbackBuffer.add(floatBuf[i])
+                        } else {
+                            preRollFrames.addLast(floatChunk.copyOf())
+                            if (preRollFrames.size > maxPreRollFrames) {
+                                preRollFrames.removeFirst()
+                            }
                         }
                     } else {
                         for (i in 0 until read) {
                             if (fallbackBuffer.size < 16000 * 8) fallbackBuffer.add(floatBuf[i])
                         }
-                        if (rms < 0.022f) {
+                        if (rms < 0.016f) {
                             fallbackSilenceFrames++
                         } else {
                             fallbackSilenceFrames = 0
                         }
-                        // ~0.6 s de silencio (18 frames de 512 muestras a 16 kHz) cierra la frase
-                        if (fallbackSilenceFrames >= 18 || fallbackBuffer.size >= 16000 * 8) {
+                        // ~0.7 s de silencio (22 frames de 512 muestras a 16 kHz) cierra la frase
+                        if (fallbackSilenceFrames >= 22 || fallbackBuffer.size >= 16000 * 8) {
                             wasSpeakingDetected = false
                             fallbackSilenceFrames = 0
                             if (fallbackBuffer.size >= 4800) {

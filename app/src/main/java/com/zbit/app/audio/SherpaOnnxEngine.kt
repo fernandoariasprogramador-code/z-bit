@@ -17,7 +17,7 @@ import java.io.File
 import kotlin.math.abs
 
 /**
- * Encapsula Silero VAD, Whisper Tiny (STT) y Piper Español (TTS) usando Sherpa-ONNX.
+ * Encapsula Silero VAD, Whisper Base (STT, con respaldo a Tiny) y Piper Español (TTS) usando Sherpa-ONNX.
  * Si los modelos .onnx no fueron empaquetados en assets/models/, informa disponibilidad=false
  * para permitir respaldo automático sin crashear la app.
  */
@@ -53,10 +53,10 @@ class SherpaOnnxEngine(private val context: Context) {
         val config = VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(
                 model = vadFile.absolutePath,
-                // Umbral afinado para voz en escritorio (40-80 cm) sin recortar sílabas
-                threshold = 0.42f,
-                minSilenceDuration = 0.65f,
-                minSpeechDuration = 0.20f,
+                // Umbral más sensible para voz en escritorio (40-80 cm) sin recortar sílabas iniciales/finales
+                threshold = 0.30f,
+                minSilenceDuration = 0.75f,
+                minSpeechDuration = 0.15f,
                 windowSize = 512
             ),
             sampleRate = 16000,
@@ -67,28 +67,36 @@ class SherpaOnnxEngine(private val context: Context) {
     }
 
     private fun initWhisper(modelsRoot: File) {
-        val dir = File(modelsRoot, "whisper-tiny")
-        val encoder = File(dir, "tiny-encoder.int8.onnx").takeIf { it.exists() }
-            ?: File(dir, "tiny-encoder.onnx")
-        val decoder = File(dir, "tiny-decoder.int8.onnx").takeIf { it.exists() }
-            ?: File(dir, "tiny-decoder.onnx")
-        val tokens = File(dir, "tiny-tokens.txt")
-        if (!encoder.exists() || !decoder.exists() || !tokens.exists()) return
-
-        val config = OfflineRecognizerConfig(
-            modelConfig = OfflineModelConfig(
-                whisper = OfflineWhisperModelConfig(
-                    encoder = encoder.absolutePath,
-                    decoder = decoder.absolutePath,
-                    language = "es",
-                    task = "transcribe"
-                ),
-                tokens = tokens.absolutePath,
-                numThreads = 4,
-                provider = "cpu"
-            )
+        val candidates = listOf(
+            Triple("whisper-base", "base", "base-tokens.txt"),
+            Triple("whisper-tiny", "tiny", "tiny-tokens.txt")
         )
-        recognizer = OfflineRecognizer(assetManager = null, config = config)
+        for ((folder, prefix, tokensName) in candidates) {
+            val dir = File(modelsRoot, folder)
+            val encoder = File(dir, "$prefix-encoder.int8.onnx").takeIf { it.exists() }
+                ?: File(dir, "$prefix-encoder.onnx")
+            val decoder = File(dir, "$prefix-decoder.int8.onnx").takeIf { it.exists() }
+                ?: File(dir, "$prefix-decoder.onnx")
+            val tokens = File(dir, tokensName)
+            if (encoder.exists() && decoder.exists() && tokens.exists()) {
+                val config = OfflineRecognizerConfig(
+                    modelConfig = OfflineModelConfig(
+                        whisper = OfflineWhisperModelConfig(
+                            encoder = encoder.absolutePath,
+                            decoder = decoder.absolutePath,
+                            language = "es",
+                            task = "transcribe"
+                        ),
+                        tokens = tokens.absolutePath,
+                        numThreads = 4,
+                        provider = "cpu"
+                    )
+                )
+                recognizer = OfflineRecognizer(assetManager = null, config = config)
+                Log.i("ZBitSherpa", "Whisper cargado desde $folder (${encoder.name})")
+                return
+            }
+        }
     }
 
     private fun initPiperTts(modelsRoot: File) {
@@ -125,14 +133,27 @@ class SherpaOnnxEngine(private val context: Context) {
             val a = abs(s)
             if (a > peak) peak = a
         }
-        if (peak < 0.02f || peak >= 0.8f) return samples
-        val gain = (0.85f / peak).coerceAtMost(4.5f)
+        if (peak < 0.015f || peak >= 0.8f) return samples
+        val gain = (0.85f / peak).coerceAtMost(8.0f)
         return FloatArray(samples.size) { i -> (samples[i] * gain).coerceIn(-1f, 1f) }
+    }
+
+    /**
+     * Agrega silencio al inicio y al final (250 ms) porque Whisper Tiny fue entrenado
+     * con contexto silencioso y suele recortar o deformar la primera/última sílaba
+     * si recibe el segmento VAD cortado al ras.
+     */
+    private fun padSilence(samples: FloatArray, padSamples: Int): FloatArray {
+        val out = FloatArray(samples.size + padSamples * 2)
+        samples.copyInto(out, destinationOffset = padSamples)
+        return out
     }
 
     fun transcribe(samples: FloatArray, sampleRate: Int = 16000): String {
         val rec = recognizer ?: return ""
-        val prepared = normalizeSamples(samples)
+        val normalized = normalizeSamples(samples)
+        val padSamples = (sampleRate * 0.25f).toInt()
+        val prepared = padSilence(normalized, padSamples)
         synchronized(sttLock) {
             val stream = rec.createStream()
             return try {
