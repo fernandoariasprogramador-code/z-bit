@@ -1,0 +1,54 @@
+name: Build Z-BIT Android APK
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+    inputs:
+      download_models:
+        description: 'Descargar e incluir modelos Sherpa-ONNX (Silero VAD + Whisper + Piper ES) en la APK'
+        required: false
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Configurar Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Descargar modelos Sherpa-ONNX (opcional)
+        if: ${{ github.event_name == 'push' || github.event.inputs.download_models == 'true' }}
+        run: |
+          chmod +x scripts/download_models.sh
+          ./scripts/download_models.sh
+
+      - name: Inyectar GEMINI_API_KEY en local.properties
+        run: |
+          echo "GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}" >> local.properties
+
+      - name: Compilar APK Debug
+        run: gradle assembleDebug --stacktrace
+
+      - name: Subir Z-BIT APK descargable
+        uses: actions/upload-artifact@v4
+        with:
+          name: z-bit-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14

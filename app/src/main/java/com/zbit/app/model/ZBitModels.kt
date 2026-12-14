@@ -1,0 +1,49 @@
+package com.zbit.app.model
+
+import kotlinx.serialization.Serializable
+
+enum class Emotion {
+    NEUTRAL,
+    HAPPY,
+    WINK,
+    ANGRY,
+    SURPRISED,
+    THINKING,
+    LISTENING,
+    SLEEPY,
+    DIZZY;
+
+    companion object {
+        fun fromApiString(raw: String?): Emotion {
+            return when (raw?.trim()?.lowercase()) {
+                "feliz", "happy", "alegre" -> HAPPY
+                "guino", "guiño", "wink" -> WINK
+                "enojado", "angry" -> ANGRY
+                "sorprendido", "surprised" -> SURPRISED
+                "pensando", "thinking" -> THINKING
+                "escuchando", "listening" -> LISTENING
+                "dormido", "sleepy" -> SLEEPY
+                "mareado", "dizzy" -> DIZZY
+                else -> NEUTRAL
+            }
+        }
+    }
+}
+
+data class ZBitUiState(
+    val emotion: Emotion = Emotion.NEUTRAL,
+    val gazeX: Float = 0f,
+    val gazeY: Float = 0f,
+    val mouthOpenness: Float = 0f,
+    val isSpeaking: Boolean = false,
+    val isListening: Boolean = false,
+    val batteryLevel: Int = 100,
+    val statusLabel: String = "CORE-OS v1.4 // ONLINE",
+    val modelsReady: Boolean = false
+)
+
+@Serializable
+data class GeminiReply(
+    val emocion: String = "neutral",
+    val texto: String = ""
+)

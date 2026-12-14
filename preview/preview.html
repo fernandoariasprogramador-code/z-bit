@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Z-BIT // CORE-OS v1.4 — Simulador Visual</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0b1016;
+      color: #e6f9ff;
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      gap: 28px;
+      padding: 20px;
+    }
+    .phone-frame {
+      width: 330px;
+      height: 685px;
+      background: #040a10;
+      border-radius: 38px;
+      border: 8px solid #262f3a;
+      box-shadow: 0 28px 65px rgba(0, 0, 0, 0.8), 0 0 32px rgba(56, 246, 255, 0.14);
+      position: relative;
+      overflow: hidden;
+      touch-action: none;
+    }
+    .camera-hole {
+      position: absolute;
+      top: 16px;
+      left: 22px;
+      width: 14px;
+      height: 14px;
+      background: #090e14;
+      border: 2px solid #22303e;
+      border-radius: 50%;
+      z-index: 10;
+      pointer-events: none;
+    }
+    canvas { width: 100%; height: 100%; display: block; cursor: pointer; }
+    .controls {
+      width: 330px;
+      background: #121922;
+      border: 1px solid #223040;
+      border-radius: 16px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .controls h2 { font-size: 1.05rem; color: #5ef7ff; font-family: monospace; }
+    .controls p { font-size: 0.82rem; color: #9fb7cc; line-height: 1.4; }
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    button {
+      background: #1b2532;
+      color: #e6f9ff;
+      border: 1px solid #2d3e52;
+      border-radius: 10px;
+      padding: 9px 6px;
+      font-size: 0.8rem;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    button:hover { border-color: #5ef7ff; background: #1c3140; }
+    button.active { background: #5ef7ff; color: #03151c; font-weight: 700; border-color: #5ef7ff; }
+    .audio-btns { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid #223040; }
+    .status { font-size: 0.78rem; color: #7ceeff; text-align: center; font-family: monospace; }
+  </style>
+</head>
+<body>
+
+  <div class="phone-frame">
+    <div class="camera-hole" title="Cámara frontal Moto G8"></div>
+    <canvas id="face" width="330" height="685"></canvas>
+  </div>
+
+  <div class="controls">
+    <h2>Z-BIT // CORE-OS v1.4</h2>
+    <p>Mueve el mouse sobre la pantalla para simular el seguimiento facial de ML Kit. Pasa el cursor rápido arriba de los ojos para acariciar a Z-BIT.</p>
+
+    <div class="grid" id="emotionButtons">
+      <button data-emo="neutral">Neutral</button>
+      <button data-emo="wink" class="active">Guiño</button>
+      <button data-emo="happy">Feliz</button>
+      <button data-emo="angry">Enojado</button>
+      <button data-emo="surprised">Sorpresa</button>
+      <button data-emo="thinking">Pensando</button>
+      <button data-emo="listening">Escucha</button>
+      <button data-emo="sleepy">Dormido</button>
+      <button data-emo="dizzy">Mareado</button>
+    </div>
+
+    <div class="audio-btns">
+      <button id="btnSpeak">Probar voz + boca dinámica</button>
+      <button id="btnMic">Activar micrófono real (boca en vivo)</button>
+    </div>
+    <div class="status" id="statusText">Z-BIT // CORE-OS v1.4</div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('face');
+    const ctx = canvas.getContext('2d');
+    const statusText = document.getElementById('statusText');
+
+    let emotion = 'wink';
+    let targetGazeX = 0, targetGazeY = 0;
+    let gazeX = 0, gazeY = 0;
+    let blinkProgress = 0, isBlinking = false, nextBlink = performance.now() + 2600;
+    let mouthOpen = 0, targetMouthOpen = 0;
+    let isSimulatingSpeech = false, speechEnd = 0;
+    let micActive = false, analyser = null, micData = null;
+
+    function setEmotion(e, msg) {
+      emotion = e;
+      document.querySelectorAll('#emotionButtons button').forEach(b => b.classList.toggle('active', b.dataset.emo === e));
+      statusText.textContent = msg || `Z-BIT // ESTADO: ${e.toUpperCase()}`;
+    }
+
+    document.getElementById('emotionButtons').addEventListener('click', (ev) => {
+      if (ev.target.dataset.emo) setEmotion(ev.target.dataset.emo);
+    });
+
+    let petScore = 0, lastPetX = 0;
+    canvas.addEventListener('pointermove', (e) => {
+      const r = canvas.getBoundingClientRect();
+      const nx = ((e.clientX - r.left) / r.width) * 2 - 1;
+      const ny = ((e.clientY - r.top) / r.height) * 2 - 1;
+      targetGazeX = Math.max(-1, Math.min(1, nx));
+      targetGazeY = Math.max(-1, Math.min(1, ny));
+
+      if (ny < -0.5) {
+        petScore += Math.abs(nx - lastPetX);
+        lastPetX = nx;
+        if (petScore > 0.85) {
+          petScore = 0;
+          setEmotion('wink', 'Z-BIT // ¡ACARICIADO!');
+        }
+      }
+    });
+    canvas.addEventListener('pointerleave', () => { targetGazeX = 0; targetGazeY = 0; });
+
+    document.getElementById('btnSpeak').addEventListener('click', () => {
+      isSimulatingSpeech = true;
+      speechEnd = performance.now() + 3600;
+      setEmotion('happy', 'Z-BIT // HABLANDO...');
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance('Hola, soy Z-BIT. Mi núcleo de voz está listo para tu Moto G8.');
+        u.lang = 'es-AR';
+        u.pitch = 1.32;
+        u.rate = 1.08;
+        u.onend = () => { isSimulatingSpeech = false; setEmotion('wink'); };
+        window.speechSynthesis.speak(u);
+      }
+    });
+
+    document.getElementById('btnMic').addEventListener('click', async () => {
+      const btn = document.getElementById('btnMic');
+      if (micActive) {
+        micActive = false;
+        btn.classList.remove('active');
+        btn.textContent = 'Activar micrófono real (boca en vivo)';
+        setEmotion('neutral');
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const ac = new (window.AudioContext || window.webkitAudioContext)();
+        analyser = ac.createAnalyser();
+        analyser.fftSize = 256;
+        ac.createMediaStreamSource(stream).connect(analyser);
+        micData = new Uint8Array(analyser.frequencyBinCount);
+        micActive = true;
+        btn.classList.add('active');
+        btn.textContent = 'Detener micrófono';
+        setEmotion('listening', 'Z-BIT // ESCUCHANDO EN VIVO');
+      } catch {
+        statusText.textContent = 'PERMISO DE MICRÓFONO DENEGADO';
+      }
+    });
+
+    const lerp = (a, b, t) => a + (b - a) * t;
+
+    function drawHud() {
+      ctx.fillStyle = '#040a10';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Grilla táctica
+      ctx.strokeStyle = 'rgba(56, 246, 255, 0.08)';
+      ctx.lineWidth = 1;
+      const step = canvas.width / 7;
+      for (let x = step; x < canvas.width; x += step) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
+      }
+      for (let y = step; y < canvas.height; y += step) {
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+      }
+
+      // Marco HUD superior
+      ctx.strokeStyle = 'rgba(94, 247, 255, 0.35)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(18, 42); ctx.lineTo(18, 20); ctx.lineTo(312, 20); ctx.lineTo(312, 42);
+      ctx.stroke();
+
+      // Barras de señal
+      ctx.fillStyle = 'rgba(94, 247, 255, 0.75)';
+      for (let i = 0; i < 4; i++) {
+        const h = 6 + i * 4;
+        ctx.fillRect(30 + i * 7, 40 - h, 4, h);
+      }
+
+      // Batería
+      ctx.strokeStyle = 'rgba(94, 247, 255, 0.6)';
+      ctx.strokeRect(272, 28, 28, 12);
+      ctx.fillRect(275, 31, 20, 6);
+
+      // Footer
+      ctx.fillStyle = 'rgba(124, 238, 255, 0.7)';
+      ctx.font = '11px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('Z-BIT // CORE-OS v1.4', canvas.width / 2, canvas.height - 22);
+    }
+
+    function drawEye(cx, cy, isLeft, now) {
+      ctx.save();
+      ctx.strokeStyle = '#66f7ff';
+      ctx.fillStyle = '#66f7ff';
+      ctx.shadowColor = '#00e5ff';
+      ctx.shadowBlur = 20;
+      ctx.lineCap = 'round';
+
+      // Ceja
+      const browY = cy - 48;
+      const tilt = emotion === 'angry' ? (isLeft ? 12 : -12) : emotion === 'wink' && !isLeft ? 8 : 0;
+      ctx.lineWidth = 5.5;
+      ctx.beginPath();
+      ctx.moveTo(cx - 32, browY - tilt * 0.4);
+      ctx.quadraticCurveTo(cx, browY - 14, cx + 32, browY + tilt * 0.4);
+      ctx.stroke();
+
+      if ((!isLeft && emotion === 'wink') || emotion === 'happy') {
+        ctx.lineWidth = 7;
+        ctx.beginPath();
+        ctx.moveTo(cx - 28, cy + 4);
+        ctx.quadraticCurveTo(cx, cy - 22, cx + 28, cy + 4);
+        ctx.stroke();
+        ctx.restore();
+        return;
+      }
+
+      if (emotion === 'sleepy') {
+        ctx.lineWidth = 6;
+        ctx.beginPath(); ctx.moveTo(cx - 28, cy); ctx.lineTo(cx + 28, cy); ctx.stroke();
+        ctx.restore();
+        return;
+      }
+
+      if (emotion === 'dizzy') {
+        ctx.lineWidth = 6;
+        const ang = (now * 0.008) * (isLeft ? 1 : -1);
+        ctx.beginPath(); ctx.arc(cx, cy, 24, ang, ang + Math.PI * 1.45); ctx.stroke();
+        ctx.restore();
+        return;
+      }
+
+      const w = emotion === 'surprised' ? 68 : 62;
+      const h = Math.max(8, (emotion === 'surprised' ? 76 : 64) * (1 - blinkProgress));
+      ctx.beginPath();
+      ctx.roundRect(cx - w / 2, cy - h / 2, w, h, 24);
+      ctx.fill();
+
+      if (h > 24) {
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#040a10';
+        const px = cx + gazeX * 8;
+        const py = cy + gazeY * 7;
+        ctx.beginPath(); ctx.arc(px, py, 16, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath(); ctx.arc(px + 6, py - 6, 5, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    function drawBlush(cx, cy) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(102, 247, 255, 0.32)';
+      ctx.lineWidth = 2.5;
+      for (let i = -2; i <= 2; i++) {
+        ctx.beginPath();
+        ctx.moveTo(cx + i * 6 - 3, cy + 6);
+        ctx.lineTo(cx + i * 6 + 4, cy - 6);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawMouth(cx, cy, openness, now) {
+      ctx.save();
+      ctx.strokeStyle = '#66f7ff';
+      ctx.fillStyle = '#66f7ff';
+      ctx.shadowColor = '#00e5ff';
+      ctx.shadowBlur = 18;
+      ctx.lineCap = 'round';
+
+      if (openness < 0.06) {
+        ctx.lineWidth = 6.5;
+        ctx.beginPath();
+        if (emotion === 'angry') {
+          ctx.moveTo(cx - 26, cy + 10); ctx.quadraticCurveTo(cx, cy - 12, cx + 26, cy + 10);
+        } else if (emotion === 'surprised') {
+          ctx.arc(cx, cy, 13, 0, Math.PI * 2);
+        } else if (emotion === 'thinking') {
+          ctx.moveTo(cx - 22, cy + 2); ctx.quadraticCurveTo(cx, cy - 6, cx + 22, cy + 5);
+        } else {
+          ctx.moveTo(cx - 34, cy - 2); ctx.quadraticCurveTo(cx, cy + 24, cx + 34, cy - 2);
+        }
+        ctx.stroke();
+      } else {
+        const w = 68 + openness * 26;
+        const h = 12 + openness * 46;
+        const wave = Math.sin(now * 0.03) * 4 * openness;
+        ctx.lineWidth = 4.5;
+        ctx.beginPath();
+        ctx.moveTo(cx - w / 2, cy);
+        ctx.quadraticCurveTo(cx, cy - h * 0.45 + wave, cx + w / 2, cy);
+        ctx.quadraticCurveTo(cx, cy + h * 0.95 - wave, cx - w / 2, cy);
+        ctx.closePath();
+        ctx.stroke();
+        ctx.globalAlpha = 0.22;
+        ctx.fill();
+        ctx.globalAlpha = 0.9;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        for (let i = -3; i <= 3; i++) {
+          const px = cx + i * (w / 8);
+          const py = cy + Math.cos(now * 0.035 + i * 1.1) * (1 - Math.abs(i) / 4) * h * 0.42;
+          if (i === -3) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function animate(now) {
+      drawHud();
+      gazeX = lerp(gazeX, targetGazeX, 0.1);
+      gazeY = lerp(gazeY, targetGazeY, 0.1);
+
+      if (emotion === 'neutral' || emotion === 'listening' || emotion === 'thinking') {
+        if (!isBlinking && now > nextBlink) isBlinking = true;
+        if (isBlinking) {
+          blinkProgress += 0.24;
+          if (blinkProgress >= 1) { blinkProgress = 1; isBlinking = false; nextBlink = now + 2400 + Math.random() * 3200; }
+        } else if (blinkProgress > 0) {
+          blinkProgress = Math.max(0, blinkProgress - 0.18);
+        }
+      } else {
+        blinkProgress = 0;
+      }
+
+      if (micActive && analyser) {
+        analyser.getByteTimeDomainData(micData);
+        let sum = 0;
+        for (let i = 0; i < micData.length; i++) { const v = (micData[i] - 128) / 128; sum += v * v; }
+        targetMouthOpen = Math.min(1, Math.sqrt(sum / micData.length) * 5.2);
+      } else if (isSimulatingSpeech) {
+        if (now > speechEnd) { isSimulatingSpeech = false; setEmotion('wink'); }
+        targetMouthOpen = 0.25 + ((Math.sin(now * 0.025) * 0.5 + 0.5) * 0.75);
+      } else {
+        targetMouthOpen = 0;
+      }
+      mouthOpen = lerp(mouthOpen, targetMouthOpen, 0.28);
+
+      const cx = canvas.width / 2;
+      const eyeY = 285 + gazeY * 14;
+      drawEye(cx - 64 + gazeX * 16, eyeY, true, now);
+      drawEye(cx + 64 + gazeX * 16, eyeY, false, now);
+
+      if (emotion === 'wink' || emotion === 'happy' || emotion === 'neutral') {
+        drawBlush(cx - 78 + gazeX * 8, eyeY + 52);
+        drawBlush(cx + 78 + gazeX * 8, eyeY + 52);
+      }
+      drawMouth(cx + gazeX * 6, 405 + gazeY * 8, mouthOpen, now);
+
+      requestAnimationFrame(animate);
+    }
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>

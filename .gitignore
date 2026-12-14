@@ -1,0 +1,26 @@
+# Android / Gradle
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Secretos y entorno
+.env
+secrets.properties
+
+# Modelos pesados de Sherpa-ONNX (se descargan con scripts/download_models.sh)
+app/src/main/assets/models/*.onnx
+app/src/main/assets/models/*.bin
+app/src/main/assets/models/*.tar.bz2
+app/src/main/assets/models/whisper-tiny/
+app/src/main/assets/models/piper-es/
