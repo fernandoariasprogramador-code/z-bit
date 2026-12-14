@@ -39,7 +39,8 @@ jobs:
           chmod +x scripts/download_models.sh
           ./scripts/download_models.sh
 
-      - name: Inyectar GEMINI_API_KEY en local.properties
+      - name: Inyectar GEMINI_API_KEY en local.properties (opcional)
+        if: ${{ secrets.GEMINI_API_KEY != '' }}
         run: |
           echo "GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}" >> local.properties
 
