@@ -5,18 +5,42 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
@@ -30,13 +54,23 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.zbit.app.model.Emotion
 import com.zbit.app.model.ZBitUiState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -44,21 +78,31 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 private val BgDeep = Color(0xFF040A10)
+private val HudSurface = Color(0xFF08141E)
 private val HudGrid = Color(0x1638F6FF)
 private val HudAccent = Color(0x6638F6FF)
 private val CyanCore = Color(0xFF66F7FF)
 private val CyanGlow = Color(0x4400E5FF)
 
+private const val HIDDEN_MENU_HOLD_MS = 3000L
+
 @Composable
 fun ZBitFaceScreen(
     state: ZBitUiState,
     onPetting: () -> Unit,
-    onTapInterrupt: () -> Unit
+    onTapInterrupt: () -> Unit,
+    onOpenConfig: () -> Unit,
+    onSaveConfig: (apiKey: String, model: String) -> Unit,
+    onClearApiKey: () -> Unit,
+    onDismissConfig: () -> Unit
 ) {
     var blinkProgress by remember { mutableFloatStateOf(0f) }
     var animClockMs by remember { mutableLongStateOf(0L) }
     val currentOnPetting by rememberUpdatedState(onPetting)
     val currentOnTapInterrupt by rememberUpdatedState(onTapInterrupt)
+    val currentOnOpenConfig by rememberUpdatedState(onOpenConfig)
+    val haptic = LocalHapticFeedback.current
+    val gestureScope = rememberCoroutineScope()
 
     // Reloj sincronizado a VSync (60 FPS fluidos en Moto G8)
     LaunchedEffect(Unit) {
@@ -173,6 +217,28 @@ fun ZBitFaceScreen(
             )
         }
 
+        // Zona oculta sobre el ícono de batería (mantener 3 segundos para abrir menú BYOK)
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .size(width = 112.dp, height = 84.dp)
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        val holdJob = gestureScope.launch {
+                            delay(HIDDEN_MENU_HOLD_MS)
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            currentOnOpenConfig()
+                        }
+                        try {
+                            waitForUpOrCancellation()
+                        } finally {
+                            holdJob.cancel()
+                        }
+                    }
+                }
+        )
+
         // Pie de HUD minimalista monoespaciado
         val faceTag = if (state.faceLocked) "LOCK" else "SCAN"
         Text(
@@ -184,6 +250,184 @@ fun ZBitFaceScreen(
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 26.dp)
         )
+
+        if (state.showApiKeyDialog) {
+            ZBitApiKeyDialog(
+                initialApiKey = state.storedApiKey,
+                initialModel = state.geminiModel,
+                currentMode = state.modeLabel,
+                onSave = onSaveConfig,
+                onClearKey = onClearApiKey,
+                onDismiss = onDismissConfig
+            )
+        }
+    }
+}
+
+@Composable
+private fun ZBitApiKeyDialog(
+    initialApiKey: String,
+    initialModel: String,
+    currentMode: String,
+    onSave: (apiKey: String, model: String) -> Unit,
+    onClearKey: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var apiKeyInput by remember(initialApiKey) { mutableStateOf(initialApiKey) }
+    var modelInput by remember(initialModel) { mutableStateOf(initialModel) }
+    var showKey by remember { mutableStateOf(false) }
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = CyanCore,
+        unfocusedBorderColor = HudAccent,
+        focusedTextColor = CyanCore,
+        unfocusedTextColor = Color(0xFFD6FCFF),
+        cursorColor = CyanCore,
+        focusedLabelColor = CyanCore,
+        unfocusedLabelColor = Color(0x997CEEFF),
+        focusedContainerColor = HudSurface,
+        unfocusedContainerColor = HudSurface
+    )
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .border(1.5.dp, CyanCore.copy(alpha = 0.85f), RoundedCornerShape(10.dp)),
+            shape = RoundedCornerShape(10.dp),
+            color = BgDeep
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "CONFIG // GEMINI API",
+                        color = CyanCore,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        text = currentMode,
+                        color = if (currentMode == "ONLINE") CyanCore else Color(0x997CEEFF),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+
+                Text(
+                    text = "Pegá tu clave gratuita de Google AI Studio. Se guarda cifrada en este dispositivo.",
+                    color = Color(0xB37CEEFF),
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+
+                OutlinedTextField(
+                    value = apiKeyInput,
+                    onValueChange = { apiKeyInput = it },
+                    label = {
+                        Text(
+                            text = "GEMINI_API_KEY",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                    },
+                    singleLine = true,
+                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+                    visualTransformation = if (showKey) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        TextButton(onClick = { showKey = !showKey }) {
+                            Text(
+                                text = if (showKey) "OCULTAR" else "VER",
+                                color = CyanCore,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    },
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = modelInput,
+                    onValueChange = { modelInput = it },
+                    label = {
+                        Text(
+                            text = "MODELO GEMINI",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                    },
+                    singleLine = true,
+                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Button(
+                    onClick = { onSave(apiKeyInput, modelInput) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CyanCore,
+                        contentColor = BgDeep
+                    ),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Guardar",
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onClearKey,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFF8A8A)),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xAAFF6B6B)),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Borrar clave (Modo Offline)",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp
+                    )
+                }
+
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.align(Alignment.End)
+                ) {
+                    Text(
+                        text = "Cancelar",
+                        color = Color(0xCC7CEEFF),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        }
     }
 }
 

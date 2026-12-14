@@ -42,7 +42,10 @@ data class ZBitUiState(
     val motorLabel: String = "INIT",
     val modeLabel: String = "OFFLINE",
     val statusLabel: String = "CORE-OS v1.4 // ONLINE",
-    val modelsReady: Boolean = false
+    val modelsReady: Boolean = false,
+    val showApiKeyDialog: Boolean = false,
+    val storedApiKey: String = "",
+    val geminiModel: String = "gemini-3.5-flash-lite"
 )
 
 @Serializable

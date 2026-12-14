@@ -1,26 +1,26 @@
 package com.zbit.app.brain
 
 import android.util.Base64
-import com.zbit.app.BuildConfig
 import com.zbit.app.model.GeminiReply
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.TimeUnit
 
-class GeminiClient {
+class GeminiClient(
+    private val apiKeyStore: ApiKeyStore
+) {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -36,24 +36,24 @@ class GeminiClient {
     private val history = ArrayDeque<Turn>()
 
     private val systemPrompt = """
-        Eres Z-BIT, una mascota robótica simpática, expresiva e inteligente que vive en un escritorio.
-        Hablas en español rioplatense/latino natural, de forma breve y cálida (máximo 2 o 3 oraciones cortas).
-        Nunca uses markdown, asteriscos ni emojis en el texto hablado.
-        Responde EXCLUSIVAMENTE con un objeto JSON válido con este formato exacto:
-        {"emocion":"neutral|feliz|guino|enojado|sorprendido|pensando|dormido","texto":"Tu respuesta corta aquí"}
+        Eres Z-BIT, una mascota robótica inteligente y directa.
+        Regla de brevedad estricta: responde SIEMPRE en 1 sola oración (máximo 20 a 25 palabras), precisa y al grano.
+        Sin rodeos, sin saludos innecesarios, sin preguntas de relleno al final, sin markdown, sin listas ni emojis.
+        Responde EXCLUSIVAMENTE en JSON válido con este formato exacto:
+        {"emocion":"neutral|feliz|guino|enojado|sorprendido|pensando|dormido","texto":"Respuesta corta y directa"}
     """.trimIndent()
 
     private val offlineReplies = listOf(
-        "Mmm, interesante lo que decís. ¿Querés que te cuente un chiste o la hora?",
-        "Te escucho atento. Por ahora no tengo esa respuesta a mano, pero decime otra cosa.",
-        "Buena pregunta. Todavía estoy aprendiendo sobre eso.",
-        "Jaja, me gusta charlar con vos. ¿Querés saber cuánta batería me queda?",
-        "No estoy seguro de eso, pero puedo cambiar de emoción si me lo pedís."
+        "Estoy en modo offline; configurá mi clave en el menú oculto si querés más respuestas.",
+        "Ahora mismo funciono offline con comandos locales como hora, fecha, batería o chistes.",
+        "Sin clave de Gemini activa, solo puedo responder comandos básicos del sistema.",
+        "Te escucho en modo local; decime la hora, un chiste o cambiame la emoción.",
+        "Sigo atento offline; para conversar libremente agregá tu clave en el menú oculto."
     )
     private var offlineReplyIndex = 0
 
     suspend fun ask(userText: String, jpegFrame: ByteArray? = null): GeminiReply = withContext(Dispatchers.IO) {
-        val apiKey = BuildConfig.GEMINI_API_KEY
+        val apiKey = apiKeyStore.getEffectiveApiKey()
         if (apiKey.isBlank()) {
             val reply = offlineReplies[offlineReplyIndex % offlineReplies.size]
             offlineReplyIndex++
@@ -63,8 +63,11 @@ class GeminiClient {
             )
         }
 
+        val model = apiKeyStore.getModel()
+        val historySnapshot = synchronized(history) { history.toList() }
+
         val contentsArray = buildJsonArray {
-            history.forEach { turn ->
+            historySnapshot.forEach { turn ->
                 add(buildJsonObject {
                     put("role", JsonPrimitive(turn.role))
                     put("parts", buildJsonArray {
@@ -97,12 +100,18 @@ class GeminiClient {
             })
             put("contents", contentsArray)
             put("generationConfig", buildJsonObject {
-                put("temperature", JsonPrimitive(0.7))
+                put("temperature", JsonPrimitive(0.4))
+                put("maxOutputTokens", JsonPrimitive(120))
                 put("responseMimeType", JsonPrimitive("application/json"))
             })
         }
 
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=$apiKey"
+        val url = "https://generativelanguage.googleapis.com/v1beta/models".toHttpUrl()
+            .newBuilder()
+            .addPathSegment("$model:generateContent")
+            .addQueryParameter("key", apiKey)
+            .build()
+
         val request = Request.Builder()
             .url(url)
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -112,7 +121,7 @@ class GeminiClient {
             client.newCall(request).execute().use { response ->
                 val bodyStr = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    return@withContext GeminiReply("sorprendido", "Tuve un error de conexión código ${response.code}.")
+                    return@withContext mapHttpError(response.code)
                 }
                 val root = json.parseToJsonElement(bodyStr).jsonObject
                 val rawText = root["candidates"]?.jsonArray
@@ -131,14 +140,35 @@ class GeminiClient {
                 parsed
             }
         }.getOrElse {
-            GeminiReply("sorprendido", "No pude conectarme a internet ahora mismo.")
+            GeminiReply("pensando", "No tengo conexión ahora mismo.")
+        }
+    }
+
+    fun clearHistory() {
+        synchronized(history) {
+            history.clear()
+        }
+    }
+
+    private fun mapHttpError(code: Int): GeminiReply {
+        return when (code) {
+            429 -> GeminiReply("dormido", "Me quedé sin aire un momento. Probá en unos segundos.")
+            401, 403 -> GeminiReply("sorprendido", "La clave de Gemini no es válida. Revisala en el menú oculto.")
+            404 -> GeminiReply("pensando", "Ese modelo no está disponible. Cambialo en el menú oculto.")
+            else -> GeminiReply("pensando", "No tengo conexión ahora mismo.")
         }
     }
 
     private fun recordTurn(role: String, text: String) {
-        history.addLast(Turn(role, text))
-        while (history.size > 12) { // 6 pares usuario/modelo
-            history.removeFirst()
+        synchronized(history) {
+            history.addLast(Turn(role, text))
+            while (history.size > MAX_HISTORY_MESSAGES) {
+                history.removeFirst()
+            }
         }
+    }
+
+    companion object {
+        private const val MAX_HISTORY_MESSAGES = 8 // 4 turnos (usuario + modelo)
     }
 }

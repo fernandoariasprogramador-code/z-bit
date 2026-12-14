@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
@@ -50,10 +51,28 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state by viewModel.uiState.collectAsState()
+            LaunchedEffect(state.showApiKeyDialog) {
+                if (!state.showApiKeyDialog) {
+                    hideSystemBars()
+                }
+            }
             ZBitFaceScreen(
                 state = state,
                 onPetting = { viewModel.onPettingDetected() },
-                onTapInterrupt = { viewModel.onTapInterrupt() }
+                onTapInterrupt = { viewModel.onTapInterrupt() },
+                onOpenConfig = { viewModel.openApiKeyDialog() },
+                onSaveConfig = { key, model ->
+                    viewModel.saveApiConfig(key, model)
+                    hideSystemBars()
+                },
+                onClearApiKey = {
+                    viewModel.clearApiKey()
+                    hideSystemBars()
+                },
+                onDismissConfig = {
+                    viewModel.dismissApiKeyDialog()
+                    hideSystemBars()
+                }
             )
         }
     }
