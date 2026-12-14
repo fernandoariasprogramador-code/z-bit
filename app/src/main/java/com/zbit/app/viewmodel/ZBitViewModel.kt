@@ -117,8 +117,8 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateGaze(x: Float, y: Float) {
-        _uiState.update { it.copy(gazeX = x, gazeY = y) }
+    fun updateGaze(x: Float, y: Float, faceLocked: Boolean = true) {
+        _uiState.update { it.copy(gazeX = x, gazeY = y, faceLocked = faceLocked) }
     }
 
     fun onPettingDetected() {

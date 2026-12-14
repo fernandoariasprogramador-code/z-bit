@@ -43,12 +43,21 @@ class GeminiClient {
         {"emocion":"neutral|feliz|guino|enojado|sorprendido|pensando|dormido","texto":"Tu respuesta corta aquí"}
     """.trimIndent()
 
+    private val offlineReplies = listOf(
+        "Estoy en modo local ahora mismo. Podes pedirme la hora, la fecha, la bateria, un chiste o cambiar mis emociones.",
+        "Por ahora respondo con mi cerebro local. Proba decirme guiname, ponete feliz, o preguntame la hora.",
+        "Funciono sin internet con mis comandos locales. Decime que necesitas y te ayudo."
+    )
+    private var offlineReplyIndex = 0
+
     suspend fun ask(userText: String, jpegFrame: ByteArray? = null): GeminiReply = withContext(Dispatchers.IO) {
         val apiKey = BuildConfig.GEMINI_API_KEY
         if (apiKey.isBlank()) {
+            val reply = offlineReplies[offlineReplyIndex % offlineReplies.size]
+            offlineReplyIndex++
             return@withContext GeminiReply(
-                emocion = "sorprendido",
-                texto = "Falta configurar mi clave de Gemini en GitHub o local.properties."
+                emocion = "feliz",
+                texto = reply
             )
         }
 

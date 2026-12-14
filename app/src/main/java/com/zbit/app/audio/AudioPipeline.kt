@@ -8,7 +8,6 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
-import android.media.audiofx.AcousticEchoCanceler
 import android.speech.tts.TextToSpeech
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +17,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.sqrt
 
 class AudioPipeline(
@@ -31,22 +31,29 @@ class AudioPipeline(
 ) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var audioRecord: AudioRecord? = null
-    private var echoCanceler: AcousticEchoCanceler? = null
     private var audioTrack: AudioTrack? = null
     private var captureJob: Job? = null
     private var playbackJob: Job? = null
     private val isSpeaking = AtomicBoolean(false)
+    private val lastSpeakEndMs = AtomicLong(0L)
 
-    // Respaldo nativo si Piper TTS no está presente en assets
+    // Atributos multimedia limpios para evitar audio metálico/enlatado en Motorola Moto G8
+    private val speechMediaAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+
+    // Respaldo nativo natural si Piper TTS no está presente en assets
     private var fallbackTts: TextToSpeech? = null
     private var fallbackTtsReady = false
 
     init {
         fallbackTts = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
+                fallbackTts?.setAudioAttributes(speechMediaAttributes)
                 fallbackTts?.language = Locale("es", "AR")
-                fallbackTts?.setPitch(1.32f)
-                fallbackTts?.setSpeechRate(1.08f)
+                fallbackTts?.setPitch(1.05f)
+                fallbackTts?.setSpeechRate(1.02f)
                 fallbackTtsReady = true
             }
         }
@@ -56,9 +63,9 @@ class AudioPipeline(
     fun startListening() {
         if (captureJob?.isActive == true) return
 
-        // Activa perfil de comunicación para habilitar cancelación de eco (AEC) en Moto G8
-        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-        audioManager.isSpeakerphoneOn = true
+        // REGLA CRÍTICA MOTOROLA: NO usar MODE_IN_COMMUNICATION ni USAGE_VOICE_COMMUNICATION
+        // porque en Moto G8 fuerza el perfil telefónico metálico/enlatado.
+        audioManager.mode = AudioManager.MODE_NORMAL
 
         val sampleRate = 16000
         val minBuf = AudioRecord.getMinBufferSize(
@@ -68,20 +75,13 @@ class AudioPipeline(
         ).coerceAtLeast(2048)
 
         val record = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MediaRecorder.AudioSource.MIC,
             sampleRate,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
             minBuf * 2
         )
         audioRecord = record
-
-        if (AcousticEchoCanceler.isAvailable()) {
-            echoCanceler = AcousticEchoCanceler.create(record.audioSessionId)?.apply {
-                enabled = true
-            }
-        }
-
         record.startRecording()
 
         captureJob = scope.launch(Dispatchers.IO) {
@@ -92,6 +92,12 @@ class AudioPipeline(
             while (isActive) {
                 val read = record.read(shortBuf, 0, shortBuf.size)
                 if (read <= 0) continue
+
+                // Compuerta anti-eco: ignora el micrófono mientras habla + 350 ms de cola
+                val now = System.currentTimeMillis()
+                if (isSpeaking.get() || (now - lastSpeakEndMs.get()) < 350L) {
+                    continue
+                }
 
                 var sumSq = 0f
                 for (i in 0 until read) {
@@ -106,8 +112,6 @@ class AudioPipeline(
                     val speechNow = vad.isSpeechDetected()
                     if (speechNow && !wasSpeakingDetected) {
                         wasSpeakingDetected = true
-                        // Interrupción instantánea (Barge-in)
-                        if (isSpeaking.get()) abortSpeaking()
                         onSpeechStart()
                     }
                     while (!vad.empty()) {
@@ -121,9 +125,11 @@ class AudioPipeline(
                 } else {
                     // Fallback energético básico si aún no se cargó silero_vad.onnx
                     val rms = sqrt(sumSq / read)
-                    if (rms > 0.08f && isSpeaking.get()) {
-                        abortSpeaking()
+                    if (rms > 0.08f && !wasSpeakingDetected) {
+                        wasSpeakingDetected = true
                         onSpeechStart()
+                    } else if (rms < 0.03f) {
+                        wasSpeakingDetected = false
                     }
                 }
             }
@@ -156,6 +162,7 @@ class AudioPipeline(
 
             onMouthAmplitude(0f)
             isSpeaking.set(false)
+            lastSpeakEndMs.set(System.currentTimeMillis())
             onSpeakingStateChanged(false)
         }
     }
@@ -168,12 +175,7 @@ class AudioPipeline(
         ).coerceAtLeast(2048)
 
         val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
+            .setAudioAttributes(speechMediaAttributes)
             .setAudioFormat(
                 AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -214,7 +216,10 @@ class AudioPipeline(
     }
 
     fun abortSpeaking() {
-        isSpeaking.set(false)
+        val wasSpeaking = isSpeaking.getAndSet(false)
+        if (wasSpeaking) {
+            lastSpeakEndMs.set(System.currentTimeMillis())
+        }
         playbackJob?.cancel()
         runCatching {
             audioTrack?.pause()
@@ -232,10 +237,10 @@ class AudioPipeline(
         abortSpeaking()
         captureJob?.cancel()
         runCatching {
-            echoCanceler?.release()
             audioRecord?.stop()
             audioRecord?.release()
         }
+        audioRecord = null
         fallbackTts?.shutdown()
         audioManager.mode = AudioManager.MODE_NORMAL
     }

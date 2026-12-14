@@ -24,11 +24,13 @@ import java.util.concurrent.atomic.AtomicReference
 
 class FaceTrackerManager(
     private val context: Context,
-    private val onGazeChanged: (x: Float, y: Float) -> Unit
+    private val onGazeChanged: (x: Float, y: Float, faceLocked: Boolean) -> Unit
 ) {
     private val executor = Executors.newSingleThreadExecutor()
     private val latestJpegRef = AtomicReference<ByteArray?>(null)
     private var lastFrameCaptureMs = 0L
+    private var lastFaceSeenMs = 0L
+    private var wasLocked = false
 
     private val detector = FaceDetection.getClient(
         FaceDetectorOptions.Builder()
@@ -69,41 +71,53 @@ class FaceTrackerManager(
             return
         }
 
-        val now = System.currentTimeMillis()
-        if (now - lastFrameCaptureMs > 1200L) {
-            lastFrameCaptureMs = now
-            latestJpegRef.set(imageProxyToSmallJpeg(imageProxy))
-        }
-
         val rotation = imageProxy.imageInfo.rotationDegrees
         val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
 
+        // REGLA CRÍTICA: Ejecutar SIEMPRE ML Kit primero sobre el InputImage intacto.
+        // Recién después se genera el JPEG liviano usando buffers duplicados y rebobinados.
         detector.process(inputImage)
             .addOnSuccessListener { faces ->
+                val now = System.currentTimeMillis()
                 val face = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
                 if (face != null) {
-                    val imgW = if (rotation == 90 || rotation == 270) imageProxy.height else imageProxy.width
-                    val imgH = if (rotation == 90 || rotation == 270) imageProxy.width else imageProxy.height
-                    // Invertimos X porque la cámara frontal es espejo
-                    val normX = -(((face.boundingBox.centerX().toFloat() / imgW) * 2f) - 1f)
-                    val normY = ((face.boundingBox.centerY().toFloat() / imgH) * 2f) - 1f
-                    onGazeChanged(normX.coerceIn(-1f, 1f), normY.coerceIn(-1f, 1f))
+                    lastFaceSeenMs = now
+                    wasLocked = true
+                    val imgW = (if (rotation == 90 || rotation == 270) imageProxy.height else imageProxy.width)
+                        .coerceAtLeast(1)
+                    val imgH = (if (rotation == 90 || rotation == 270) imageProxy.width else imageProxy.height)
+                        .coerceAtLeast(1)
+
+                    // Invertir eje X (espejo cámara frontal) y amplificar rango (~1.4x)
+                    val rawX = -(((face.boundingBox.centerX().toFloat() / imgW) * 2f) - 1f) * 1.4f
+                    val rawY = (((face.boundingBox.centerY().toFloat() / imgH) * 2f) - 1f) * 1.4f
+                    onGazeChanged(rawX.coerceIn(-1f, 1f), rawY.coerceIn(-1f, 1f), true)
+                } else if (wasLocked && now - lastFaceSeenMs > 2500L) {
+                    wasLocked = false
+                    onGazeChanged(0f, 0f, false)
                 }
             }
             .addOnCompleteListener {
+                val now = System.currentTimeMillis()
+                if (now - lastFrameCaptureMs > 1200L) {
+                    lastFrameCaptureMs = now
+                    latestJpegRef.set(imageProxyToSmallJpeg(imageProxy))
+                }
                 imageProxy.close()
             }
     }
 
     private fun imageProxyToSmallJpeg(imageProxy: ImageProxy): ByteArray? {
         return runCatching {
-            val yBuffer = imageProxy.planes[0].buffer
-            val uBuffer = imageProxy.planes[1].buffer
-            val vBuffer = imageProxy.planes[2].buffer
+            val yBuffer = imageProxy.planes[0].buffer.duplicate().apply { rewind() }
+            val uBuffer = imageProxy.planes[1].buffer.duplicate().apply { rewind() }
+            val vBuffer = imageProxy.planes[2].buffer.duplicate().apply { rewind() }
+
             val ySize = yBuffer.remaining()
             val uSize = uBuffer.remaining()
             val vSize = vBuffer.remaining()
             val nv21 = ByteArray(ySize + uSize + vSize)
+
             yBuffer.get(nv21, 0, ySize)
             vBuffer.get(nv21, ySize, vSize)
             uBuffer.get(nv21, ySize + vSize, uSize)
@@ -112,6 +126,7 @@ class FaceTrackerManager(
             val rawOut = ByteArrayOutputStream()
             yuv.compressToJpeg(Rect(0, 0, imageProxy.width, imageProxy.height), 75, rawOut)
             val bitmap = BitmapFactory.decodeByteArray(rawOut.toByteArray(), 0, rawOut.size())
+                ?: return@runCatching null
 
             val matrix = Matrix().apply {
                 postRotate(imageProxy.imageInfo.rotationDegrees.toFloat())

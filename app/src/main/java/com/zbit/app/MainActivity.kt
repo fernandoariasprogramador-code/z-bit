@@ -79,8 +79,8 @@ class MainActivity : ComponentActivity() {
 
     private fun startVision() {
         if (faceTracker != null) return
-        val tracker = FaceTrackerManager(this) { x, y ->
-            viewModel.updateGaze(x, y)
+        val tracker = FaceTrackerManager(this) { x, y, faceLocked ->
+            viewModel.updateGaze(x, y, faceLocked)
         }
         faceTracker = tracker
         viewModel.attachFrameProvider { tracker.getLatestFrameJpeg() }

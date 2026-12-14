@@ -123,7 +123,7 @@ class SherpaOnnxEngine(private val context: Context) {
 
     fun synthesize(text: String): SynthesizedAudio? {
         val engine = tts ?: return null
-        val audio = engine.generate(text = text, sid = 0, speed = 1.08f)
+        val audio = engine.generate(text = text, sid = 0, speed = 1.0f)
         return SynthesizedAudio(audio.samples, audio.sampleRate)
     }
 

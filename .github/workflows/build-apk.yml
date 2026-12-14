@@ -17,6 +17,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Descargar repositorio
@@ -56,3 +58,12 @@ jobs:
           name: z-bit-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14
+
+      - name: Publicar release "latest" con descarga directa
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Z-BIT Latest APK
+          body: APK compilada automáticamente desde `main` para Motorola Moto G8 (`arm64-v8a`).
+          make_latest: true
+          files: app/build/outputs/apk/debug/app-debug.apk
