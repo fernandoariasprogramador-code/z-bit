@@ -55,9 +55,10 @@ class SherpaOnnxEngine(private val context: Context) {
                 model = vadFile.absolutePath,
                 // Umbral más sensible para voz en escritorio (40-80 cm) sin recortar sílabas iniciales/finales
                 threshold = 0.30f,
-                minSilenceDuration = 0.75f,
+                minSilenceDuration = 0.85f,
                 minSpeechDuration = 0.15f,
-                windowSize = 512
+                windowSize = 512,
+                maxSpeechDuration = 12.0f
             ),
             sampleRate = 16000,
             numThreads = 1,

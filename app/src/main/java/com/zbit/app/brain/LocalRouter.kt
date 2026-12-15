@@ -126,6 +126,27 @@ class LocalRouter(private val context: Context) {
         return bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.coerceIn(0, 100) ?: 100
     }
 
+    /**
+     * Detecta si el usuario llamó a Z-BIT por su nombre al inicio o solo.
+     * Devuelve un Pair(hasWakeWord, remainingText).
+     */
+    fun stripWakeWord(transcript: String): Pair<Boolean, String> {
+        val rawTrimmed = transcript.trim()
+        val norm = normalize(rawTrimmed)
+        val wakePatterns = listOf(
+            "hola z bit", "hola zbit", "oye z bit", "oye zbit", "che z bit", "che zbit",
+            "z bit", "zbit", "zeta bit", "setabit", "sibit", "cebit", "sebit", "c bit", "cbit", "sbit"
+        )
+        for (wake in wakePatterns) {
+            if (norm == wake) return true to ""
+            if (norm.startsWith("$wake ")) {
+                val remainder = norm.removePrefix("$wake ").trim()
+                return true to remainder
+            }
+        }
+        return false to rawTrimmed
+    }
+
     fun needsVisualContext(transcript: String): Boolean {
         val t = normalize(transcript)
         val triggers = listOf(

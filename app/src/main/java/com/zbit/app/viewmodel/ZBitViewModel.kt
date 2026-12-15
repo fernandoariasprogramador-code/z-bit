@@ -36,6 +36,8 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
     private var latestFrameProvider: (() -> ByteArray?)? = null
     private var resetEmotionJob: Job? = null
     private var clearTranscriptJob: Job? = null
+    private var wasFaceLocked = false
+    private var lastWakeTimeMs = 0L
 
     init {
         val mode = currentModeLabel()
@@ -137,13 +139,34 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(emotion = Emotion.THINKING, isListening = false) }
             val rawTranscript = sherpaEngine.transcribe(samples)
-            val transcript = rawTranscript
+            val cleanedTranscript = rawTranscript
                 .replace(Regex("\\[.*?\\]|\\(.*?\\)"), "")
                 .trim()
-            if (transcript.length < 2) {
+            if (cleanedTranscript.length < 2) {
                 _uiState.update { it.copy(emotion = Emotion.NEUTRAL) }
                 return@launch
             }
+
+            // Wake-word opcional: si dice solo "Z-BIT" despierta atento; si dice "Z-BIT <orden>" ejecuta directo
+            val (hasWakeWord, afterWake) = localRouter.stripWakeWord(cleanedTranscript)
+            if (hasWakeWord) {
+                lastWakeTimeMs = System.currentTimeMillis()
+                if (afterWake.isBlank()) {
+                    audioPipeline?.resetVad()
+                    _uiState.update {
+                        it.copy(
+                            emotion = Emotion.LISTENING,
+                            lastTranscript = cleanedTranscript,
+                            lastTranscriptRoute = "WAKE"
+                        )
+                    }
+                    scheduleClearTranscript(5000L)
+                    audioPipeline?.speak("Te escucho.")
+                    scheduleReturnToNeutral(4000L)
+                    return@launch
+                }
+            }
+            val transcript = if (hasWakeWord && afterWake.isNotBlank()) afterWake else cleanedTranscript
 
             // Nivel 1: Router local instantáneo
             val local = localRouter.tryHandle(transcript)
@@ -238,7 +261,23 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateGaze(x: Float, y: Float, faceLocked: Boolean = true) {
-        _uiState.update { it.copy(gazeX = x, gazeY = y, faceLocked = faceLocked) }
+        val newlyLocked = faceLocked && !wasFaceLocked
+        wasFaceLocked = faceLocked
+        _uiState.update { current ->
+            val updatedEmotion = if (newlyLocked && !current.isSpeaking && !current.isListening && current.emotion == Emotion.NEUTRAL) {
+                Emotion.LISTENING
+            } else {
+                current.emotion
+            }
+            current.copy(gazeX = x, gazeY = y, faceLocked = faceLocked, emotion = updatedEmotion)
+        }
+        if (newlyLocked) {
+            lastWakeTimeMs = System.currentTimeMillis()
+            audioPipeline?.resetVad()
+            if (!_uiState.value.isSpeaking && !_uiState.value.isListening) {
+                scheduleReturnToNeutral(1800L)
+            }
+        }
     }
 
     fun onPettingDetected() {

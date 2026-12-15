@@ -93,6 +93,12 @@ class AudioPipeline(
 
     fun isCurrentlySpeaking(): Boolean = isSpeaking.get()
 
+    fun resetVad() {
+        if (!isSpeaking.get()) {
+            runCatching { sherpa.vad?.reset() }
+        }
+    }
+
     @SuppressLint("MissingPermission")
     fun startListening() {
         if (captureJob?.isActive == true) return
@@ -121,9 +127,14 @@ class AudioPipeline(
         captureJob = scope.launch(Dispatchers.IO) {
             val shortBuf = ShortArray(512)
             val floatBuf = FloatArray(512)
+            val vadWindow = FloatArray(512)
+            var vadWindowPos = 0
             var wasSpeakingDetected = false
             var echoGateWasActive = false
             var bargeInStreak = 0
+
+            // Limpia cualquier estado previo del VAD al iniciar la escucha
+            runCatching { sherpa.vad?.reset() }
 
             // Fallback energético en caso de no tener silero_vad.onnx (con pre-roll para no recortar el inicio)
             val fallbackBuffer = ArrayList<Float>(16000 * 6)
@@ -173,6 +184,7 @@ class AudioPipeline(
                     }
                     echoGateWasActive = true
                     wasSpeakingDetected = false
+                    vadWindowPos = 0
                     fallbackBuffer.clear()
                     preRollFrames.clear()
                     fallbackSilenceFrames = 0
@@ -184,12 +196,14 @@ class AudioPipeline(
                 // Cola corta anti-eco (220 ms) tras dejar de hablar para no transcribir su propia voz
                 if ((now - lastSpeakEndMs.get()) < 220L) {
                     echoGateWasActive = true
+                    vadWindowPos = 0
                     continue
                 }
 
                 // Al reabrir la compuerta tras hablar, limpiar estado interno de Silero VAD
                 if (echoGateWasActive) {
                     echoGateWasActive = false
+                    vadWindowPos = 0
                     runCatching { sherpa.vad?.reset() }
                 }
 
@@ -197,19 +211,26 @@ class AudioPipeline(
 
                 val vad = sherpa.vad
                 if (vad != null) {
-                    vad.acceptWaveform(floatChunk)
-                    val speechNow = vad.isSpeechDetected()
-                    if (speechNow && !wasSpeakingDetected) {
-                        wasSpeakingDetected = true
-                        onSpeechStart()
-                    }
-                    while (!vad.empty()) {
-                        val segment = vad.front()
-                        vad.pop()
-                        wasSpeakingDetected = false
-                        // Mínimo ~0.25 s (4000 muestras a 16 kHz)
-                        if (segment.samples.size >= 4000) {
-                            onUtteranceCaptured(segment.samples)
+                    // Alimentar a Silero VAD siempre en ventanas exactas de 512 muestras
+                    for (i in 0 until read) {
+                        vadWindow[vadWindowPos++] = floatBuf[i]
+                        if (vadWindowPos == vadWindow.size) {
+                            vadWindowPos = 0
+                            vad.acceptWaveform(vadWindow)
+                            val speechNow = vad.isSpeechDetected()
+                            if (speechNow && !wasSpeakingDetected) {
+                                wasSpeakingDetected = true
+                                onSpeechStart()
+                            }
+                            while (!vad.empty()) {
+                                val segment = vad.front()
+                                vad.pop()
+                                wasSpeakingDetected = false
+                                // Mínimo ~0.25 s (4000 muestras a 16 kHz)
+                                if (segment.samples.size >= 4000) {
+                                    onUtteranceCaptured(segment.samples)
+                                }
+                            }
                         }
                     }
                 } else {
