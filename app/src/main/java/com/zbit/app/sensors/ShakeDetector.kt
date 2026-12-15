@@ -33,7 +33,7 @@ class ShakeDetector(
         val gForce = sqrt(gX * gX + gY * gY + gZ * gZ)
 
         val now = System.currentTimeMillis()
-        if (gForce > 1.85f && now - lastShakeTime > 1800L) {
+        if (gForce > 2.1f && now - lastShakeTime > 2000L) {
             lastShakeTime = now
             onShake()
         }

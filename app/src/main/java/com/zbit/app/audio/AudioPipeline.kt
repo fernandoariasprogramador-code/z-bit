@@ -29,7 +29,8 @@ class AudioPipeline(
     private val onSpeechStart: () -> Unit,
     private val onUtteranceCaptured: (FloatArray) -> Unit,
     private val onMouthAmplitude: (Float) -> Unit,
-    private val onSpeakingStateChanged: (Boolean) -> Unit
+    private val onSpeakingStateChanged: (Boolean) -> Unit,
+    private val onSpeechCancel: () -> Unit = {}
 ) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val audioLock = Any()
@@ -131,7 +132,6 @@ class AudioPipeline(
             var vadWindowPos = 0
             var wasSpeakingDetected = false
             var echoGateWasActive = false
-            var bargeInStreak = 0
 
             // Limpia cualquier estado previo del VAD al iniciar la escucha
             runCatching { sherpa.vad?.reset() }
@@ -154,34 +154,10 @@ class AudioPipeline(
                 }
                 val rms = sqrt(sumSq / read)
 
-                // Mientras habla: permite interrupción por voz (barge-in) solo si la voz
-                // del usuario supera claramente el eco del parlante durante ~4 frames seguidos.
+                // Mientras habla: silenciar entrada de micrófono para evitar auto-disparo por el parlante del Moto G8
+                // (para interrumpir al instante usar toque en pantalla o sacudida).
                 val now = System.currentTimeMillis()
                 if (isSpeaking.get()) {
-                    if (rms > 0.21f) {
-                        bargeInStreak++
-                        if (bargeInStreak >= 4) {
-                            bargeInStreak = 0
-                            abortSpeaking()
-                            wasSpeakingDetected = true
-                            echoGateWasActive = false
-                            runCatching { sherpa.vad?.reset() }
-                            onSpeechStart()
-                            val vad = sherpa.vad
-                            if (vad != null) {
-                                val chunk = if (read == floatBuf.size) floatBuf else floatBuf.copyOf(read)
-                                vad.acceptWaveform(chunk)
-                            } else {
-                                fallbackBuffer.clear()
-                                preRollFrames.clear()
-                                fallbackSilenceFrames = 0
-                                for (i in 0 until read) fallbackBuffer.add(floatBuf[i])
-                            }
-                            continue
-                        }
-                    } else {
-                        bargeInStreak = 0
-                    }
                     echoGateWasActive = true
                     wasSpeakingDetected = false
                     vadWindowPos = 0
@@ -191,10 +167,8 @@ class AudioPipeline(
                     continue
                 }
 
-                bargeInStreak = 0
-
-                // Cola anti-eco (550 ms) tras dejar de hablar para evitar que el Moto G8 se escuche a sí mismo
-                if ((now - lastSpeakEndMs.get()) < 550L) {
+                // Cola anti-eco (650 ms) tras dejar de hablar para evitar que el Moto G8 se escuche a sí mismo
+                if ((now - lastSpeakEndMs.get()) < 650L) {
                     echoGateWasActive = true
                     vadWindowPos = 0
                     fallbackBuffer.clear()
@@ -231,6 +205,8 @@ class AudioPipeline(
                                 // Mínimo ~0.25 s (4000 muestras a 16 kHz)
                                 if (segment.samples.size >= 4000) {
                                     onUtteranceCaptured(segment.samples)
+                                } else {
+                                    onSpeechCancel()
                                 }
                             }
                         }
@@ -269,6 +245,8 @@ class AudioPipeline(
                             fallbackSilenceFrames = 0
                             if (fallbackBuffer.size >= 4800) {
                                 onUtteranceCaptured(fallbackBuffer.toFloatArray())
+                            } else {
+                                onSpeechCancel()
                             }
                             fallbackBuffer.clear()
                         }

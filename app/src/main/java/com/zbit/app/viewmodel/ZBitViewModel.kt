@@ -134,6 +134,9 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
             },
             onSpeakingStateChanged = { speaking ->
                 _uiState.update { it.copy(isSpeaking = speaking) }
+            },
+            onSpeechCancel = {
+                _uiState.update { it.copy(isListening = false, emotion = Emotion.NEUTRAL) }
             }
         )
         audioPipeline = pipeline
@@ -181,12 +184,11 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
                         emotion = Emotion.LISTENING,
                         isListening = false,
                         lastTranscript = cleanedTranscript,
-                        lastTranscriptRoute = "WAKE"
+                        lastTranscriptRoute = "ACTIVO"
                     )
                 }
-                scheduleClearTranscript(5000L)
-                audioPipeline?.speak("Te escucho.")
-                scheduleReturnToNeutral(4000L)
+                scheduleClearTranscript(3000L)
+                scheduleReturnToNeutral(3500L)
                 return@launch
             }
 
@@ -203,14 +205,15 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
                         lastTranscriptRoute = "REPOSO"
                     )
                 }
-                scheduleClearTranscript(5000L)
+                scheduleClearTranscript(4000L)
                 audioPipeline?.speak(local?.replyText ?: "Ok, quedo en espera.")
-                scheduleReturnToNeutral(2800L)
+                scheduleReturnToNeutral(2500L)
                 return@launch
             }
 
-            activateAttentionWindow(ATTENTION_WINDOW_MS)
+            // Al recibir una orden válida, pasa a THINKING y luego dejará una ventana corta de seguimiento (8s)
             _uiState.update { it.copy(emotion = Emotion.THINKING, isListening = false) }
+            activateAttentionWindow(FOLLOWUP_WINDOW_MS)
 
             // Nivel 1: Router local instantáneo
             val local = localRouter.tryHandle(transcript)
@@ -448,7 +451,7 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     emotion = Emotion.LISTENING,
-                    lastTranscript = "Te escucho (25s)",
+                    lastTranscript = "Te escucho (12s)",
                     lastTranscriptRoute = "ACTIVO"
                 )
             }
@@ -462,12 +465,16 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(isAttentionActive = true) }
         attentionWindowJob = viewModelScope.launch {
             delay(durationMs)
-            if (!_uiState.value.isSpeaking && !_uiState.value.isListening) {
-                _uiState.update { it.copy(isAttentionActive = false) }
-            } else {
-                // Si justo está hablando o escuchando, extiende un poco más antes de volver a espera
-                delay(6000L)
-                _uiState.update { it.copy(isAttentionActive = false) }
+            // Esperar a que termine de hablar si justo está respondiendo, pero nunca quedarse pegado en true
+            while (_uiState.value.isSpeaking) {
+                delay(400L)
+            }
+            _uiState.update {
+                it.copy(
+                    isAttentionActive = false,
+                    isListening = false,
+                    emotion = Emotion.NEUTRAL
+                )
             }
         }
     }
@@ -524,6 +531,7 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
-        private const val ATTENTION_WINDOW_MS = 25_000L
+        private const val ATTENTION_WINDOW_MS = 12_000L
+        private const val FOLLOWUP_WINDOW_MS = 8_000L
     }
 }
