@@ -129,7 +129,7 @@ class FaceTrackerManager(
                             lipsMoving = lips
                         )
                     )
-                } else if (wasLocked && now - lastFaceSeenMs > 2200L) {
+                } else if (wasLocked && now - lastFaceSeenMs > 900L) {
                     wasLocked = false
                     lipGapHistory.clear()
                     onFaceUpdated(

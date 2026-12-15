@@ -47,6 +47,8 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
     private var lastFaceActivationMs = 0L
     @Volatile
     private var lastLipsSeenMs = 0L
+    @Volatile
+    private var manualModeActive = false
 
     init {
         val mode = currentModeLabel()
@@ -191,7 +193,8 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (hasWakeWord && afterWake.isBlank()) {
-                activateAttentionWindow(ATTENTION_WINDOW_MS)
+                manualModeActive = true
+                activateAttentionWindow(MANUAL_WINDOW_MS, closeWhenNotLooking = false)
                 audioPipeline?.resetVad()
                 _uiState.update {
                     it.copy(
@@ -226,9 +229,10 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            // Al recibir una orden válida, pasa a THINKING y la ventana de seguimiento contará solo DESPUÉS de responder
+            // Al recibir una orden válida, pasa a THINKING y luego deja 5s de seguimiento (o 1s si aparta la vista)
+            val wasManual = manualModeActive
             _uiState.update { it.copy(emotion = Emotion.THINKING, isListening = false) }
-            activateAttentionWindow(FOLLOWUP_WINDOW_MS)
+            activateAttentionWindow(FOLLOWUP_WINDOW_MS, closeWhenNotLooking = !wasManual)
 
             // Nivel 1: Router local instantáneo
             val local = localRouter.tryHandle(transcript)
@@ -421,8 +425,9 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
         val canActivateByFace = newlyLocked && update.lookingAtScreen && (now - lastFaceActivationMs > 2500L)
         if (canActivateByFace) {
             lastFaceActivationMs = now
+            manualModeActive = false
             audioPipeline?.resetVad()
-            activateAttentionWindow(ATTENTION_WINDOW_MS)
+            activateAttentionWindow(FACE_ATTENTION_MS, closeWhenNotLooking = true)
         }
 
         _uiState.update { current ->
@@ -459,7 +464,8 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
     fun onShakeDetected(gForce: Float = 2.0f) {
         audioPipeline?.abortSpeaking()
         audioPipeline?.resetVad()
-        activateAttentionWindow(ATTENTION_WINDOW_MS)
+        manualModeActive = true
+        activateAttentionWindow(MANUAL_WINDOW_MS, closeWhenNotLooking = false)
         val gText = "%.1f".format(gForce)
         _uiState.update {
             it.copy(
@@ -471,15 +477,16 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
                 lastTranscriptRoute = "ACTIVO"
             )
         }
-        scheduleClearTranscript(3000L)
-        scheduleReturnToNeutral(3500L)
+        scheduleClearTranscript(2500L)
+        scheduleReturnToNeutral(2500L)
     }
 
     fun onTapInterrupt() {
         val speakingNow = _uiState.value.isSpeaking || (audioPipeline?.isCurrentlySpeaking() == true)
         audioPipeline?.abortSpeaking()
         audioPipeline?.resetVad()
-        activateAttentionWindow(ATTENTION_WINDOW_MS)
+        manualModeActive = true
+        activateAttentionWindow(MANUAL_WINDOW_MS, closeWhenNotLooking = false)
         if (speakingNow) {
             _uiState.update {
                 it.copy(
@@ -491,28 +498,29 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
                     lastTranscriptRoute = "ACTIVO"
                 )
             }
-            scheduleClearTranscript(3000L)
-            scheduleReturnToNeutral(3000L)
+            scheduleClearTranscript(2500L)
+            scheduleReturnToNeutral(2500L)
         } else {
             _uiState.update {
                 it.copy(
                     emotion = Emotion.LISTENING,
                     tapCount = it.tapCount + 1,
                     lastTriggerLabel = "TOQUE",
-                    lastTranscript = "Toque · Te escucho (15s)",
+                    lastTranscript = "Toque · Te escucho (8s)",
                     lastTranscriptRoute = "ACTIVO"
                 )
             }
             scheduleClearTranscript(2500L)
-            scheduleReturnToNeutral(3000L)
+            scheduleReturnToNeutral(2500L)
         }
     }
 
-    private fun activateAttentionWindow(idleTimeoutMs: Long) {
+    private fun activateAttentionWindow(idleTimeoutMs: Long, closeWhenNotLooking: Boolean) {
         attentionWindowJob?.cancel()
         _uiState.update { it.copy(isAttentionActive = true) }
         attentionWindowJob = viewModelScope.launch {
             var silentMs = 0L
+            var notLookingMs = 0L
             val stepMs = 250L
             while (silentMs < idleTimeoutMs) {
                 delay(stepMs)
@@ -520,10 +528,18 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
                 // No descontar tiempo mientras piensa (Gemini), habla (TTS) o te escucha
                 if (s.isSpeaking || s.isListening || s.emotion == Emotion.THINKING) {
                     silentMs = 0L
+                    notLookingMs = 0L
                 } else {
                     silentMs += stepMs
+                    if (closeWhenNotLooking && !s.lookingAtScreen) {
+                        notLookingMs += stepMs
+                        if (notLookingMs >= 1000L) break
+                    } else {
+                        notLookingMs = 0L
+                    }
                 }
             }
+            manualModeActive = false
             _uiState.update {
                 it.copy(
                     isAttentionActive = false,
@@ -536,6 +552,7 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun deactivateAttentionWindow() {
         attentionWindowJob?.cancel()
+        manualModeActive = false
         _uiState.update { it.copy(isAttentionActive = false) }
     }
 
@@ -586,7 +603,8 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
-        private const val ATTENTION_WINDOW_MS = 15_000L
-        private const val FOLLOWUP_WINDOW_MS = 12_000L
+        private const val FACE_ATTENTION_MS = 4_000L
+        private const val MANUAL_WINDOW_MS = 8_000L
+        private const val FOLLOWUP_WINDOW_MS = 5_000L
     }
 }
