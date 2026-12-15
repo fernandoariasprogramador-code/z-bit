@@ -13,6 +13,12 @@ data class LocalRouteResult(
     val replyText: String
 )
 
+data class CastCommand(
+    val query: String,
+    val targetHint: String?,
+    val listOnly: Boolean = false
+)
+
 class LocalRouter(private val context: Context) {
 
     private val jokes = listOf(
@@ -127,5 +133,64 @@ class LocalRouter(private val context: Context) {
             "como me queda", "quien soy", "que hay", "mostrame"
         )
         return triggers.any { t.contains(it) }
+    }
+
+    fun parseCastCommand(transcript: String): CastCommand? {
+        val t = normalize(transcript)
+        if (t.isBlank()) return null
+
+        val tvAliases = listOf(
+            "smart tv", "televisor", "transvisor", "tele", "tv",
+            "chromecast", "chrome cast", "cast", "pantalla", "lg"
+        )
+        val hasTvTarget = tvAliases.any { Regex("\\b$it\\b").containsMatchIn(t) }
+        val hasNetworkScan = listOf(
+            "en la red", "en la lan", "en el wifi", "aparatos", "dispositivos",
+            "que teles", "que televisores", "que transvisores", "busca tele", "buscar tele"
+        ).any { t.contains(it) }
+
+        if (!hasTvTarget && !hasNetworkScan) return null
+
+        val targetHint = when {
+            t.contains("chromecast") || t.contains("chrome cast") || Regex("\\bcast\\b").containsMatchIn(t) -> "chromecast"
+            Regex("\\blg\\b").containsMatchIn(t) -> "lg"
+            else -> null
+        }
+
+        val listKeywords = listOf(
+            "busca", "buscar", "escanea", "escanear", "detecta", "que teles",
+            "que televisores", "que transvisores", "aparatos", "dispositivos", "que hay en la red"
+        )
+        val playVerbs = listOf(
+            "pone", "pon", "manda", "mandame", "envia", "enviame", "reproduci",
+            "reproducir", "abri", "abrir", "lanza", "tirame", "mostra", "mostrame", "play",
+            "youtube", "video"
+        )
+        val hasPlayIntent = playVerbs.any { t.contains(it) }
+
+        if (!hasPlayIntent && listKeywords.any { t.contains(it) }) {
+            return CastCommand(query = "", targetHint = targetHint, listOnly = true)
+        }
+        if (!hasPlayIntent) return null
+
+        var cleaned = t
+        val stripPatterns = listOf(
+            "\\b(por favor|zbit|z bit)\\b",
+            "\\b(manda|mandame|envia|enviame|pone|poneme|pon|reproduci|reproducir|abri|abrir|lanza|tirame|mostra|mostrame|play)\\b",
+            "\\b(en|al|a)\\s+(el|la|un|una)?\\s*(smart tv|televisor|transvisor|tele|tv|chromecast|chrome cast|cast|pantalla|lg)\\b",
+            "\\b(smart tv|televisor|transvisor|tele|tv|chromecast|chrome cast|cast|pantalla|lg)\\b",
+            "\\b(un|el)?\\s*video\\s+(de|del|en|sobre)?\\b",
+            "\\b(de|en)\\s+youtube\\b",
+            "\\byoutube\\b"
+        )
+        for (pattern in stripPatterns) {
+            cleaned = cleaned.replace(Regex(pattern), " ")
+        }
+        cleaned = cleaned.replace(Regex("\\s+"), " ").trim()
+
+        if (cleaned.isBlank()) {
+            return CastCommand(query = "", targetHint = targetHint, listOnly = true)
+        }
+        return CastCommand(query = cleaned, targetHint = targetHint, listOnly = false)
     }
 }

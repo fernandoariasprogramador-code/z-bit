@@ -10,6 +10,8 @@ import com.zbit.app.brain.GeminiClient
 import com.zbit.app.brain.LocalRouter
 import com.zbit.app.model.Emotion
 import com.zbit.app.model.ZBitUiState
+import com.zbit.app.net.LanCastManager
+import com.zbit.app.net.YouTubeSearchClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -27,6 +29,8 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
     private val apiKeyStore = ApiKeyStore(application)
     private val localRouter = LocalRouter(application)
     private val geminiClient = GeminiClient(apiKeyStore)
+    private val lanCastManager = LanCastManager(application)
+    private val youTubeSearch = YouTubeSearchClient()
     private val sherpaEngine = SherpaOnnxEngine(application)
     private var audioPipeline: AudioPipeline? = null
     private var latestFrameProvider: (() -> ByteArray?)? = null
@@ -155,6 +159,55 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
                 scheduleClearTranscript(8000L)
                 audioPipeline?.speak(local.replyText)
                 scheduleReturnToNeutral(3200L)
+                return@launch
+            }
+
+            // Nivel 1.5: Descubrimiento LAN / Cast de YouTube a LG o Chromecast vía DIAL
+            val castCmd = localRouter.parseCastCommand(transcript)
+            if (castCmd != null) {
+                _uiState.update {
+                    it.copy(
+                        emotion = Emotion.THINKING,
+                        lastTranscript = transcript,
+                        lastTranscriptRoute = "LAN CAST"
+                    )
+                }
+                scheduleClearTranscript(8000L)
+
+                val devices = lanCastManager.discoverDialDevices()
+                if (devices.isEmpty()) {
+                    _uiState.update { it.copy(emotion = Emotion.THINKING) }
+                    audioPipeline?.speak("No encontré ningún televisor ni Chromecast en la red Wi-Fi.")
+                    scheduleReturnToNeutral(3600L)
+                    return@launch
+                }
+
+                if (castCmd.listOnly) {
+                    val names = devices.joinToString(", ") { it.name }
+                    _uiState.update { it.copy(emotion = Emotion.HAPPY) }
+                    audioPipeline?.speak("Encontré ${devices.size} en la red: $names.")
+                    scheduleReturnToNeutral(4000L)
+                    return@launch
+                }
+
+                val target = lanCastManager.selectTarget(devices, castCmd.targetHint)!!
+                val videoId = youTubeSearch.searchFirstVideoId(castCmd.query)
+                if (videoId == null) {
+                    _uiState.update { it.copy(emotion = Emotion.THINKING) }
+                    audioPipeline?.speak("No encontré ese video en YouTube.")
+                    scheduleReturnToNeutral(3400L)
+                    return@launch
+                }
+
+                val ok = lanCastManager.launchYouTube(target, videoId)
+                if (ok) {
+                    _uiState.update { it.copy(emotion = Emotion.HAPPY) }
+                    audioPipeline?.speak("Listo, enviando ${castCmd.query} a ${target.name}.")
+                } else {
+                    _uiState.update { it.copy(emotion = Emotion.SURPRISED) }
+                    audioPipeline?.speak("Encontré ${target.name}, pero no pude abrir YouTube.")
+                }
+                scheduleReturnToNeutral(4000L)
                 return@launch
             }
 
