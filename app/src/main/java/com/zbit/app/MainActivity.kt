@@ -34,6 +34,8 @@ class MainActivity : ComponentActivity() {
         }
         if (results[Manifest.permission.CAMERA] == true) {
             startVision()
+        } else {
+            viewModel.updateCameraStatus("SIN PERMISO")
         }
     }
 
@@ -89,6 +91,7 @@ class MainActivity : ComponentActivity() {
         }
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            viewModel.updateCameraStatus("SIN PERMISO")
             needed += Manifest.permission.CAMERA
         } else {
             startVision()
@@ -101,9 +104,11 @@ class MainActivity : ComponentActivity() {
 
     private fun startVision() {
         if (faceTracker != null) return
-        val tracker = FaceTrackerManager(this) { x, y, faceLocked ->
-            viewModel.updateGaze(x, y, faceLocked)
-        }
+        val tracker = FaceTrackerManager(
+            context = this,
+            onFaceUpdated = { update -> viewModel.updateFace(update) },
+            onCameraStatus = { status -> viewModel.updateCameraStatus(status) }
+        )
         faceTracker = tracker
         viewModel.attachFrameProvider { tracker.getLatestFrameJpeg() }
         tracker.start(this)

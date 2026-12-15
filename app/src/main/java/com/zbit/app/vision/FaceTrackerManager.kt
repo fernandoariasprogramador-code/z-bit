@@ -16,48 +16,66 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.Face
+import com.google.mlkit.vision.face.FaceContour
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+
+data class FaceTrackingUpdate(
+    val gazeX: Float,
+    val gazeY: Float,
+    val faceLocked: Boolean,
+    val lookingAtScreen: Boolean,
+    val lipsMoving: Boolean
+)
 
 class FaceTrackerManager(
     private val context: Context,
-    private val onGazeChanged: (x: Float, y: Float, faceLocked: Boolean) -> Unit
+    private val onFaceUpdated: (FaceTrackingUpdate) -> Unit,
+    private val onCameraStatus: (String) -> Unit = {}
 ) {
     private val executor = Executors.newSingleThreadExecutor()
     private val latestJpegRef = AtomicReference<ByteArray?>(null)
     private var lastFrameCaptureMs = 0L
     private var lastAnalysisMs = 0L
     private var lastFaceSeenMs = 0L
+    private var lastLipsActiveMs = 0L
     private var wasLocked = false
+    private val lipGapHistory = ArrayDeque<Float>()
 
     private val detector = FaceDetection.getClient(
         FaceDetectorOptions.Builder()
             .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+            .setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL)
             .build()
     )
 
     fun start(lifecycleOwner: LifecycleOwner) {
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener({
-            val cameraProvider = providerFuture.get()
-            val analysis = ImageAnalysis.Builder()
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .build()
-
-            analysis.setAnalyzer(executor) { imageProxy ->
-                processFrame(imageProxy)
-            }
-
             runCatching {
+                val cameraProvider = providerFuture.get()
+                val analysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+
+                analysis.setAnalyzer(executor) { imageProxy ->
+                    processFrame(imageProxy)
+                }
+
                 cameraProvider.unbindAll()
                 cameraProvider.bindToLifecycle(
                     lifecycleOwner,
                     CameraSelector.DEFAULT_FRONT_CAMERA,
                     analysis
                 )
+                onCameraStatus("FRONT OK")
+            }.onFailure {
+                onCameraStatus("ERR")
             }
         }, ContextCompat.getMainExecutor(context))
     }
@@ -73,7 +91,7 @@ class FaceTrackerManager(
         }
 
         val nowStart = System.currentTimeMillis()
-        // Limita análisis a ~8 FPS para liberar CPU al motor Whisper/Piper en Moto G8
+        // ~8 FPS para seguir mirada y movimiento de labios sin saturar el Moto G8
         if (nowStart - lastAnalysisMs < 120L) {
             imageProxy.close()
             return
@@ -84,7 +102,6 @@ class FaceTrackerManager(
         val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
 
         // REGLA CRÍTICA: Ejecutar SIEMPRE ML Kit primero sobre el InputImage intacto.
-        // Recién después se genera el JPEG liviano usando buffers duplicados y rebobinados.
         detector.process(inputImage)
             .addOnSuccessListener { faces ->
                 val now = System.currentTimeMillis()
@@ -100,10 +117,30 @@ class FaceTrackerManager(
                     // Invertir eje X (espejo cámara frontal) y amplificar rango (~1.4x)
                     val rawX = -(((face.boundingBox.centerX().toFloat() / imgW) * 2f) - 1f) * 1.4f
                     val rawY = (((face.boundingBox.centerY().toFloat() / imgH) * 2f) - 1f) * 1.4f
-                    onGazeChanged(rawX.coerceIn(-1f, 1f), rawY.coerceIn(-1f, 1f), true)
-                } else if (wasLocked && now - lastFaceSeenMs > 2500L) {
+                    val looking = isLookingFrontally(face, imgW)
+                    val lips = detectLipMovement(face, now)
+
+                    onFaceUpdated(
+                        FaceTrackingUpdate(
+                            gazeX = rawX.coerceIn(-1f, 1f),
+                            gazeY = rawY.coerceIn(-1f, 1f),
+                            faceLocked = true,
+                            lookingAtScreen = looking,
+                            lipsMoving = lips
+                        )
+                    )
+                } else if (wasLocked && now - lastFaceSeenMs > 2200L) {
                     wasLocked = false
-                    onGazeChanged(0f, 0f, false)
+                    lipGapHistory.clear()
+                    onFaceUpdated(
+                        FaceTrackingUpdate(
+                            gazeX = 0f,
+                            gazeY = 0f,
+                            faceLocked = false,
+                            lookingAtScreen = false,
+                            lipsMoving = false
+                        )
+                    )
                 }
             }
             .addOnCompleteListener {
@@ -114,6 +151,64 @@ class FaceTrackerManager(
                 }
                 imageProxy.close()
             }
+    }
+
+    /**
+     * Estima si el usuario mira de frente a la pantalla usando simetría ojos-nariz (contornos)
+     * y posición centrada, sin depender únicamente de ángulos Euler.
+     */
+    private fun isLookingFrontally(face: Face, imgW: Int): Boolean {
+        val box = face.boundingBox
+        val centerRatioX = box.centerX().toFloat() / imgW.coerceAtLeast(1)
+        if (centerRatioX < 0.12f || centerRatioX > 0.88f) return false
+
+        val eulerY = abs(face.headEulerAngleY)
+        if (eulerY > 24f) return false
+
+        val leftEye = face.getContour(FaceContour.LEFT_EYE)?.points
+        val rightEye = face.getContour(FaceContour.RIGHT_EYE)?.points
+        val nose = face.getContour(FaceContour.NOSE_BRIDGE)?.points
+        if (!leftEye.isNullOrEmpty() && !rightEye.isNullOrEmpty() && !nose.isNullOrEmpty()) {
+            val lx = leftEye.map { it.x }.average().toFloat()
+            val rx = rightEye.map { it.x }.average().toFloat()
+            val nx = nose.map { it.x }.average().toFloat()
+            val dLeft = abs(nx - lx)
+            val dRight = abs(rx - nx)
+            val total = (dLeft + dRight).coerceAtLeast(1f)
+            val asymmetry = abs(dLeft - dRight) / total
+            return asymmetry < 0.34f
+        }
+        return true
+    }
+
+    /**
+     * Mide la apertura entre labio superior e inferior normalizada a la altura del rostro
+     * y detecta variación frame-a-frame (habla/movimiento de labios).
+     */
+    private fun detectLipMovement(face: Face, nowMs: Long): Boolean {
+        val upper = face.getContour(FaceContour.UPPER_LIP_BOTTOM)?.points
+        val lower = face.getContour(FaceContour.LOWER_LIP_TOP)?.points
+        val faceH = face.boundingBox.height().coerceAtLeast(1).toFloat()
+
+        if (!upper.isNullOrEmpty() && !lower.isNullOrEmpty()) {
+            val upperY = upper.map { it.y }.average().toFloat()
+            val lowerY = lower.map { it.y }.average().toFloat()
+            val gap = abs(lowerY - upperY) / faceH
+
+            lipGapHistory.addLast(gap)
+            while (lipGapHistory.size > 6) {
+                lipGapHistory.removeFirst()
+            }
+
+            val delta = if (lipGapHistory.size >= 2) {
+                (lipGapHistory.maxOrNull() ?: 0f) - (lipGapHistory.minOrNull() ?: 0f)
+            } else 0f
+
+            if (delta > 0.015f || gap > 0.032f) {
+                lastLipsActiveMs = nowMs
+            }
+        }
+        return (nowMs - lastLipsActiveMs) < 900L
     }
 
     private fun imageProxyToSmallJpeg(imageProxy: ImageProxy): ByteArray? {

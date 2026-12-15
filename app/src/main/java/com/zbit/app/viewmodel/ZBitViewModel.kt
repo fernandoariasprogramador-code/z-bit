@@ -14,6 +14,7 @@ import com.zbit.app.model.ZBitUiState
 import com.zbit.app.net.ImageSearchClient
 import com.zbit.app.net.LanCastManager
 import com.zbit.app.net.YouTubeSearchClient
+import com.zbit.app.vision.FaceTrackingUpdate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -44,6 +45,8 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
     private var attentionWindowJob: Job? = null
     private var wasFaceLocked = false
     private var lastFaceActivationMs = 0L
+    @Volatile
+    private var lastLipsSeenMs = 0L
 
     init {
         val mode = currentModeLabel()
@@ -150,10 +153,17 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
     private fun handleCapturedAudio(samples: FloatArray) {
         viewModelScope.launch(Dispatchers.IO) {
             val segmentRms = computeRms(samples)
+            if (segmentRms < 0.003f) {
+                _uiState.update { it.copy(emotion = Emotion.NEUTRAL, isListening = false) }
+                return@launch
+            }
+
+            val now = System.currentTimeMillis()
             val stateNow = _uiState.value
-            val tooQuiet = segmentRms < 0.004f ||
-                (!stateNow.isAttentionActive && !stateNow.faceLocked && segmentRms < 0.014f)
-            if (tooQuiet) {
+            val lookedAndMovedLips = stateNow.lookingAtScreen && (now - lastLipsSeenMs < 4000L)
+
+            // Evita correr Whisper innecesariamente cuando está en ESPERA sin rostro mirando ni labios
+            if (!stateNow.isAttentionActive && !stateNow.faceLocked && segmentRms < 0.015f) {
                 _uiState.update { it.copy(emotion = Emotion.NEUTRAL, isListening = false) }
                 return@launch
             }
@@ -172,9 +182,9 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            // Filtro Opción 3: en reposo exige "Z-BIT" o "Bit"; en ventana activa escucha directo
+            // Se activa si: dijo "Z-BIT/Bit", ya está en ACTIVO (toque/golpe/mirada), o está mirando + moviendo labios
             val (hasWakeWord, afterWake) = localRouter.stripWakeWord(cleanedTranscript)
-            val canProcess = hasWakeWord || _uiState.value.isAttentionActive
+            val canProcess = hasWakeWord || stateNow.isAttentionActive || lookedAndMovedLips
             if (!canProcess) {
                 _uiState.update { it.copy(emotion = Emotion.NEUTRAL, isListening = false) }
                 return@launch
@@ -396,12 +406,19 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
         scheduleReturnToNeutral(4000L)
     }
 
-    fun updateGaze(x: Float, y: Float, faceLocked: Boolean = true) {
-        val newlyLocked = faceLocked && !wasFaceLocked
-        wasFaceLocked = faceLocked
-        val now = System.currentTimeMillis()
-        val canActivateByFace = newlyLocked && (now - lastFaceActivationMs > 2500L)
+    fun updateCameraStatus(status: String) {
+        _uiState.update { it.copy(cameraStatus = status) }
+    }
 
+    fun updateFace(update: FaceTrackingUpdate) {
+        val newlyLocked = update.faceLocked && !wasFaceLocked
+        wasFaceLocked = update.faceLocked
+        val now = System.currentTimeMillis()
+        if (update.lipsMoving && update.lookingAtScreen) {
+            lastLipsSeenMs = now
+        }
+
+        val canActivateByFace = newlyLocked && update.lookingAtScreen && (now - lastFaceActivationMs > 2500L)
         if (canActivateByFace) {
             lastFaceActivationMs = now
             audioPipeline?.resetVad()
@@ -415,21 +432,22 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
                 current.emotion
             }
             current.copy(
-                gazeX = x,
-                gazeY = y,
-                faceLocked = faceLocked,
+                gazeX = update.gazeX,
+                gazeY = update.gazeY,
+                faceLocked = update.faceLocked,
+                lookingAtScreen = update.lookingAtScreen,
+                lipsMoving = update.lipsMoving,
                 emotion = updatedEmotion,
                 faceEventCount = if (canActivateByFace) current.faceEventCount + 1 else current.faceEventCount,
-                lastTriggerLabel = if (canActivateByFace) "CARA" else current.lastTriggerLabel,
-                lastTranscript = if (canActivateByFace && current.lastTranscript.isBlank()) "Rostro detectado · Te escucho" else current.lastTranscript,
-                lastTranscriptRoute = if (canActivateByFace && current.lastTranscript.isBlank()) "ACTIVO" else current.lastTranscriptRoute
+                lastTriggerLabel = when {
+                    canActivateByFace -> "CARA"
+                    update.lipsMoving && update.lookingAtScreen -> "LABIOS"
+                    else -> current.lastTriggerLabel
+                }
             )
         }
-        if (canActivateByFace) {
-            scheduleClearTranscript(2500L)
-            if (!_uiState.value.isSpeaking && !_uiState.value.isListening) {
-                scheduleReturnToNeutral(2500L)
-            }
+        if (canActivateByFace && !_uiState.value.isSpeaking && !_uiState.value.isListening) {
+            scheduleReturnToNeutral(2000L)
         }
     }
 

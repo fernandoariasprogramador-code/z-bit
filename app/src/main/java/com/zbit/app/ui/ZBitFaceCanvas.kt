@@ -373,7 +373,7 @@ fun ZBitFaceScreen(
             }
         }
 
-        // Telemetría en vivo arriba a la izquierda para diagnosticar toque, golpe, rostro y mic
+        // Telemetría en vivo arriba a la izquierda: cámara frontal, mirada, labios, toque, golpe y mic
         Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -385,6 +385,14 @@ fun ZBitFaceScreen(
                 color = if (state.isAttentionActive) CyanCore else Color(0x997CEEFF),
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+            val mirTag = if (state.lookingAtScreen) "SI" else "NO"
+            val labTag = if (state.lipsMoving) "SI" else "NO"
+            Text(
+                text = "CAM:${state.cameraStatus} MIR:$mirTag LAB:$labTag",
+                color = if (state.lookingAtScreen) CyanCore.copy(alpha = 0.9f) else Color(0x997CEEFF),
+                fontSize = 9.sp,
                 fontFamily = FontFamily.Monospace
             )
             Text(
