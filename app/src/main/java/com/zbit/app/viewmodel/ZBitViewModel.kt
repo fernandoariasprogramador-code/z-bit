@@ -6,10 +6,12 @@ import androidx.lifecycle.viewModelScope
 import com.zbit.app.audio.AudioPipeline
 import com.zbit.app.audio.SherpaOnnxEngine
 import com.zbit.app.brain.ApiKeyStore
+import com.zbit.app.brain.CastCommand
 import com.zbit.app.brain.GeminiClient
 import com.zbit.app.brain.LocalRouter
 import com.zbit.app.model.Emotion
 import com.zbit.app.model.ZBitUiState
+import com.zbit.app.net.ImageSearchClient
 import com.zbit.app.net.LanCastManager
 import com.zbit.app.net.YouTubeSearchClient
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +33,7 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
     private val geminiClient = GeminiClient(apiKeyStore)
     private val lanCastManager = LanCastManager(application)
     private val youTubeSearch = YouTubeSearchClient()
+    private val imageSearch = ImageSearchClient()
     private val sherpaEngine = SherpaOnnxEngine(application)
     private var audioPipeline: AudioPipeline? = null
     private var latestFrameProvider: (() -> ByteArray?)? = null
@@ -186,7 +189,7 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            // Nivel 1.5: Descubrimiento LAN / Cast de YouTube a LG o Chromecast vía DIAL
+            // Nivel 1.5: Descubrimiento LAN / Cast de YouTube a LG o Chromecast vía DIAL/mDNS
             val castCmd = localRouter.parseCastCommand(transcript)
             if (castCmd != null) {
                 _uiState.update {
@@ -197,41 +200,22 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 scheduleClearTranscript(8000L)
+                executeLanCast(castCmd)
+                return@launch
+            }
 
-                val devices = lanCastManager.discoverDialDevices()
-                if (devices.isEmpty()) {
-                    _uiState.update { it.copy(emotion = Emotion.THINKING) }
-                    audioPipeline?.speak("No encontré ningún televisor ni Chromecast en la red Wi-Fi.")
-                    scheduleReturnToNeutral(3600L)
-                    return@launch
+            // Nivel 1.6: Búsqueda rápida de imagen para mostrar en la ventanita HUD
+            val imageQuery = localRouter.parseImageCommand(transcript)
+            if (imageQuery != null) {
+                _uiState.update {
+                    it.copy(
+                        emotion = Emotion.THINKING,
+                        lastTranscript = transcript,
+                        lastTranscriptRoute = "IMAGEN HUD"
+                    )
                 }
-
-                if (castCmd.listOnly) {
-                    val names = devices.joinToString(", ") { it.name }
-                    _uiState.update { it.copy(emotion = Emotion.HAPPY) }
-                    audioPipeline?.speak("Encontré ${devices.size} en la red: $names.")
-                    scheduleReturnToNeutral(4000L)
-                    return@launch
-                }
-
-                val target = lanCastManager.selectTarget(devices, castCmd.targetHint)!!
-                val videoId = youTubeSearch.searchFirstVideoId(castCmd.query)
-                if (videoId == null) {
-                    _uiState.update { it.copy(emotion = Emotion.THINKING) }
-                    audioPipeline?.speak("No encontré ese video en YouTube.")
-                    scheduleReturnToNeutral(3400L)
-                    return@launch
-                }
-
-                val ok = lanCastManager.launchYouTube(target, videoId)
-                if (ok) {
-                    _uiState.update { it.copy(emotion = Emotion.HAPPY) }
-                    audioPipeline?.speak("Listo, enviando ${castCmd.query} a ${target.name}.")
-                } else {
-                    _uiState.update { it.copy(emotion = Emotion.SURPRISED) }
-                    audioPipeline?.speak("Encontré ${target.name}, pero no pude abrir YouTube.")
-                }
-                scheduleReturnToNeutral(4000L)
+                scheduleClearTranscript(8000L)
+                executeShowImage(imageQuery, fallbackSpeech = null)
                 return@launch
             }
 
@@ -254,6 +238,28 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
             scheduleClearTranscript(8000L)
 
             val reply = geminiClient.ask(transcript, jpeg)
+            val action = reply.accion?.trim()?.lowercase()
+            val param = reply.parametro?.trim().orEmpty()
+
+            when (action) {
+                "scan_lan" -> {
+                    executeLanCast(CastCommand(query = "", targetHint = null, listOnly = true))
+                    return@launch
+                }
+                "youtube_tv" -> {
+                    val parts = param.split("|", limit = 2)
+                    val query = parts.getOrNull(0)?.trim().orEmpty()
+                    val hint = parts.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+                    executeLanCast(CastCommand(query = query, targetHint = hint, listOnly = query.isBlank()))
+                    return@launch
+                }
+                "mostrar_imagen" -> {
+                    val q = param.ifBlank { transcript }
+                    executeShowImage(q, fallbackSpeech = reply.texto)
+                    return@launch
+                }
+            }
+
             val targetEmotion = Emotion.fromApiString(reply.emocion)
             val winContent = reply.ventana_contenido?.trim().orEmpty()
             val winTitle = reply.ventana_titulo?.trim().orEmpty().ifBlank { "INFO" }
@@ -261,7 +267,8 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     emotion = targetEmotion,
                     infoWindowTitle = if (winContent.isNotBlank()) winTitle else it.infoWindowTitle,
-                    infoWindowContent = if (winContent.isNotBlank()) winContent else it.infoWindowContent
+                    infoWindowContent = if (winContent.isNotBlank()) winContent else it.infoWindowContent,
+                    infoWindowImage = if (winContent.isNotBlank()) null else it.infoWindowImage
                 )
             }
             if (winContent.isNotBlank()) {
@@ -270,6 +277,75 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
             audioPipeline?.speak(reply.texto)
             scheduleReturnToNeutral(4000L)
         }
+    }
+
+    private suspend fun executeLanCast(castCmd: CastCommand) {
+        val devices = lanCastManager.discoverDialDevices()
+        if (devices.isEmpty()) {
+            _uiState.update { it.copy(emotion = Emotion.THINKING) }
+            audioPipeline?.speak("No encontré ningún televisor ni Chromecast en la red Wi-Fi.")
+            scheduleReturnToNeutral(3600L)
+            return
+        }
+
+        if (castCmd.listOnly) {
+            val names = devices.joinToString(", ") { it.name }
+            _uiState.update {
+                it.copy(
+                    emotion = Emotion.HAPPY,
+                    infoWindowTitle = "RED LOCAL (${devices.size})",
+                    infoWindowContent = devices.joinToString("\n") { "• ${it.name}" },
+                    infoWindowImage = null
+                )
+            }
+            scheduleClearInfoWindow(12000L)
+            audioPipeline?.speak("Encontré ${devices.size} en la red: $names.")
+            scheduleReturnToNeutral(4000L)
+            return
+        }
+
+        val target = lanCastManager.selectTarget(devices, castCmd.targetHint)!!
+        val videoId = youTubeSearch.searchFirstVideoId(castCmd.query)
+        if (videoId == null) {
+            _uiState.update { it.copy(emotion = Emotion.THINKING) }
+            audioPipeline?.speak("No encontré ese video en YouTube.")
+            scheduleReturnToNeutral(3400L)
+            return
+        }
+
+        val ok = lanCastManager.launchYouTube(target, videoId)
+        if (ok) {
+            _uiState.update { it.copy(emotion = Emotion.HAPPY) }
+            audioPipeline?.speak("Listo, enviando ${castCmd.query} a ${target.name}.")
+        } else {
+            _uiState.update { it.copy(emotion = Emotion.SURPRISED) }
+            audioPipeline?.speak("Encontré ${target.name}, pero no pude abrir YouTube.")
+        }
+        scheduleReturnToNeutral(4000L)
+    }
+
+    private suspend fun executeShowImage(query: String, fallbackSpeech: String?) {
+        val result = imageSearch.searchImage(query)
+        if (result == null) {
+            _uiState.update { it.copy(emotion = Emotion.THINKING) }
+            audioPipeline?.speak("No encontré una imagen para $query.")
+            scheduleReturnToNeutral(3400L)
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                emotion = Emotion.HAPPY,
+                infoWindowTitle = result.title,
+                infoWindowContent = result.summary,
+                infoWindowImage = result.bitmap
+            )
+        }
+        scheduleClearInfoWindow(15000L)
+        val spoken = fallbackSpeech?.takeIf { it.isNotBlank() }
+            ?: "Acá tenés una imagen de ${result.title}."
+        audioPipeline?.speak(spoken)
+        scheduleReturnToNeutral(4000L)
     }
 
     fun updateGaze(x: Float, y: Float, faceLocked: Boolean = true) {
@@ -329,14 +405,14 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissInfoWindow() {
         clearInfoWindowJob?.cancel()
-        _uiState.update { it.copy(infoWindowTitle = "", infoWindowContent = "") }
+        _uiState.update { it.copy(infoWindowTitle = "", infoWindowContent = "", infoWindowImage = null) }
     }
 
     private fun scheduleClearInfoWindow(delayMs: Long) {
         clearInfoWindowJob?.cancel()
         clearInfoWindowJob = viewModelScope.launch {
             delay(delayMs)
-            _uiState.update { it.copy(infoWindowTitle = "", infoWindowContent = "") }
+            _uiState.update { it.copy(infoWindowTitle = "", infoWindowContent = "", infoWindowImage = null) }
         }
     }
 

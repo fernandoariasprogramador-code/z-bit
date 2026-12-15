@@ -7,6 +7,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,16 +52,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -249,7 +253,7 @@ fun ZBitFaceScreen(
 
         // Ventanita HUD opcional controlada por la IA (se muestra solo cuando aporta valor visual)
         AnimatedVisibility(
-            visible = state.infoWindowContent.isNotBlank(),
+            visible = state.infoWindowContent.isNotBlank() || state.infoWindowImage != null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -286,16 +290,31 @@ fun ZBitFaceScreen(
                         fontFamily = FontFamily.Monospace
                     )
                 }
-                Text(
-                    text = state.infoWindowContent,
-                    color = Color(0xFFE0FDFF),
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier
-                        .heightIn(max = 150.dp)
-                        .verticalScroll(rememberScrollState())
-                )
+                state.infoWindowImage?.let { bmp ->
+                    val imgBitmap = remember(bmp) { bmp.asImageBitmap() }
+                    Image(
+                        bitmap = imgBitmap,
+                        contentDescription = state.infoWindowTitle,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 150.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .border(1.dp, HudAccent, RoundedCornerShape(6.dp))
+                    )
+                }
+                if (state.infoWindowContent.isNotBlank()) {
+                    Text(
+                        text = state.infoWindowContent,
+                        color = Color(0xFFE0FDFF),
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier
+                            .heightIn(max = 120.dp)
+                            .verticalScroll(rememberScrollState())
+                    )
+                }
             }
         }
 

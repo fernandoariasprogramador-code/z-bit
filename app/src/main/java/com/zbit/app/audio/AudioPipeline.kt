@@ -158,9 +158,9 @@ class AudioPipeline(
                 // del usuario supera claramente el eco del parlante durante ~4 frames seguidos.
                 val now = System.currentTimeMillis()
                 if (isSpeaking.get()) {
-                    if (rms > 0.36f) {
+                    if (rms > 0.21f) {
                         bargeInStreak++
-                        if (bargeInStreak >= 6) {
+                        if (bargeInStreak >= 4) {
                             bargeInStreak = 0
                             abortSpeaking()
                             wasSpeakingDetected = true
@@ -404,6 +404,7 @@ class AudioPipeline(
             audioTrack = null
         }
         runCatching {
+            trackToStop?.setVolume(0f)
             trackToStop?.pause()
             trackToStop?.flush()
             trackToStop?.stop()

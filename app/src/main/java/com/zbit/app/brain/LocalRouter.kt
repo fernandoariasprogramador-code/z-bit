@@ -161,8 +161,8 @@ class LocalRouter(private val context: Context) {
         if (t.isBlank()) return null
 
         val tvAliases = listOf(
-            "smart tv", "televisor", "transvisor", "tele", "tv",
-            "chromecast", "chrome cast", "cast", "pantalla", "lg"
+            "smart tv", "televisor", "television", "transvisor", "tele visor", "tele", "tv",
+            "chromecast", "chrome cast", "cromo cast", "cromcast", "cast", "pantalla", "lg"
         )
         val hasTvTarget = tvAliases.any { Regex("\\b$it\\b").containsMatchIn(t) }
         val hasYoutubeCastVerb = t.contains("youtube") && listOf(
@@ -170,28 +170,32 @@ class LocalRouter(private val context: Context) {
             "reproducir", "abri", "abrir", "lanza", "busca", "buscar", "play"
         ).any { t.contains(it) }
         val hasNetworkScan = listOf(
-            "en la red", "en la lan", "en el wifi", "aparatos", "dispositivos",
-            "que teles", "que televisores", "que transvisores", "busca tele", "buscar tele"
+            "red local", "en la red", "en la lan", "en el wifi", "wifi", "conectados",
+            "aparatos", "dispositivos", "que teles", "que televisores", "que transvisores",
+            "busca tele", "buscar tele"
         ).any { t.contains(it) }
 
         if (!hasTvTarget && !hasYoutubeCastVerb && !hasNetworkScan) return null
 
         val targetHint = when {
-            t.contains("chromecast") || t.contains("chrome cast") || Regex("\\bcast\\b").containsMatchIn(t) -> "chromecast"
+            t.contains("chromecast") || t.contains("chrome cast") ||
+                t.contains("cromo cast") || t.contains("cromcast") ||
+                Regex("\\bcast\\b").containsMatchIn(t) -> "chromecast"
             Regex("\\blg\\b").containsMatchIn(t) -> "lg"
             else -> null
         }
 
         val listKeywords = listOf(
             "busca", "buscar", "escanea", "escanear", "detecta", "que teles",
-            "que televisores", "que transvisores", "aparatos", "dispositivos", "que hay en la red"
+            "que televisores", "que transvisores", "aparatos", "dispositivos",
+            "que hay en la red", "red local", "conectados", "acceso a la red"
         )
         val playVerbs = listOf(
             "pone", "pon", "manda", "mandame", "envia", "enviame", "reproduci",
             "reproducir", "abri", "abrir", "lanza", "tirame", "mostra", "mostrame", "play",
             "youtube", "video"
         )
-        val hasPlayIntent = playVerbs.any { t.contains(it) }
+        val hasPlayIntent = playVerbs.any { t.contains(it) } && !listKeywords.any { t.contains(it) && !t.contains("video") && !t.contains("youtube") }
 
         if (!hasPlayIntent && listKeywords.any { t.contains(it) }) {
             return CastCommand(query = "", targetHint = targetHint, listOnly = true)
@@ -202,8 +206,8 @@ class LocalRouter(private val context: Context) {
         val stripPatterns = listOf(
             "\\b(por favor|zbit|z bit)\\b",
             "\\b(manda|mandame|envia|enviame|pone|poneme|pon|reproduci|reproducir|abri|abrir|lanza|tirame|mostra|mostrame|play)\\b",
-            "\\b(en|al|a)\\s+(el|la|un|una)?\\s*(smart tv|televisor|transvisor|tele|tv|chromecast|chrome cast|cast|pantalla|lg)\\b",
-            "\\b(smart tv|televisor|transvisor|tele|tv|chromecast|chrome cast|cast|pantalla|lg)\\b",
+            "\\b(en|al|a)\\s+(el|la|un|una)?\\s*(smart tv|televisor|television|transvisor|tele visor|tele|tv|chromecast|chrome cast|cromo cast|cromcast|cast|pantalla|lg)\\b",
+            "\\b(smart tv|televisor|television|transvisor|tele visor|tele|tv|chromecast|chrome cast|cromo cast|cromcast|cast|pantalla|lg)\\b",
             "\\b(un|el)?\\s*video\\s+(de|del|en|sobre)?\\b",
             "\\b(de|en)\\s+youtube\\b",
             "\\byoutube\\b"
@@ -217,5 +221,26 @@ class LocalRouter(private val context: Context) {
             return CastCommand(query = "", targetHint = targetHint, listOnly = true)
         }
         return CastCommand(query = cleaned, targetHint = targetHint, listOnly = false)
+    }
+
+    fun parseImageCommand(transcript: String): String? {
+        val t = normalize(transcript)
+        if (t.isBlank()) return null
+        val imageWords = listOf("imagen", "imagenes", "foto", "fotos", "dibujo")
+        if (imageWords.none { Regex("\\b$it\\b").containsMatchIn(t) }) return null
+        val verbs = listOf("mostra", "mostrame", "busca", "buscame", "pone", "quiero ver", "ensen", "enseñ")
+        if (verbs.none { t.contains(it) }) return null
+
+        var cleaned = t
+        val stripPatterns = listOf(
+            "\\b(mostra|mostrame|busca|buscame|pone|poneme|quiero ver|ver|dame)\\b",
+            "\\b(una|un|la|el|las|los)?\\s*(imagen|imagenes|foto|fotos|dibujo)\\s*(de|del|de la|de los|de las|sobre)?\\b",
+            "\\b(por favor|en pantalla|en la ventanita|en una ventanita)\\b"
+        )
+        for (pattern in stripPatterns) {
+            cleaned = cleaned.replace(Regex(pattern), " ")
+        }
+        cleaned = cleaned.replace(Regex("\\s+"), " ").trim()
+        return cleaned.takeIf { it.length >= 2 }
     }
 }

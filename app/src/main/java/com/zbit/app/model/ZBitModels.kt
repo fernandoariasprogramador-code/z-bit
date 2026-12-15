@@ -1,5 +1,6 @@
 package com.zbit.app.model
 
+import android.graphics.Bitmap
 import kotlinx.serialization.Serializable
 
 enum class Emotion {
@@ -49,7 +50,8 @@ data class ZBitUiState(
     val lastTranscript: String = "",
     val lastTranscriptRoute: String = "",
     val infoWindowTitle: String = "",
-    val infoWindowContent: String = ""
+    val infoWindowContent: String = "",
+    val infoWindowImage: Bitmap? = null
 )
 
 @Serializable
@@ -57,5 +59,7 @@ data class GeminiReply(
     val emocion: String = "neutral",
     val texto: String = "",
     val ventana_titulo: String? = null,
-    val ventana_contenido: String? = null
+    val ventana_contenido: String? = null,
+    val accion: String? = null,
+    val parametro: String? = null
 )
