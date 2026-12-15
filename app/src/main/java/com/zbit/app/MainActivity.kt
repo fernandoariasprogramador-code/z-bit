@@ -72,6 +72,9 @@ class MainActivity : ComponentActivity() {
                 onDismissConfig = {
                     viewModel.dismissApiKeyDialog()
                     hideSystemBars()
+                },
+                onDismissInfoWindow = {
+                    viewModel.dismissInfoWindow()
                 }
             )
         }

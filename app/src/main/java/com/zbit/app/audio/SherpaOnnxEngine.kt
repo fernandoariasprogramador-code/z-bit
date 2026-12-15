@@ -38,9 +38,12 @@ class SherpaOnnxEngine(private val context: Context) {
     fun initialize(): Boolean {
         return runCatching {
             val modelsRoot = copyAssetsIfNeeded("models")
-            initVad(modelsRoot)
-            initWhisper(modelsRoot)
-            initPiperTts(modelsRoot)
+            runCatching { initVad(modelsRoot) }
+                .onFailure { Log.e("ZBitSherpa", "Error cargando Silero VAD: ${it.message}", it) }
+            runCatching { initWhisper(modelsRoot) }
+                .onFailure { Log.e("ZBitSherpa", "Error cargando Whisper: ${it.message}", it) }
+            runCatching { initPiperTts(modelsRoot) }
+                .onFailure { Log.e("ZBitSherpa", "Error cargando Piper TTS: ${it.message}", it) }
             isVadReady || isSttReady || isTtsReady
         }.onFailure {
             Log.e("ZBitSherpa", "Error inicializando Sherpa-ONNX: ${it.message}", it)
@@ -53,8 +56,8 @@ class SherpaOnnxEngine(private val context: Context) {
         val config = VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(
                 model = vadFile.absolutePath,
-                // Umbral más sensible para voz en escritorio (40-80 cm) sin recortar sílabas iniciales/finales
-                threshold = 0.30f,
+                // Umbral equilibrado para voz en escritorio (40-80 cm) sin capturar eco del parlante
+                threshold = 0.35f,
                 minSilenceDuration = 0.85f,
                 minSpeechDuration = 0.15f,
                 windowSize = 512,
@@ -186,7 +189,7 @@ class SherpaOnnxEngine(private val context: Context) {
     private fun copyAssetFolder(assetPath: String, outDir: File) {
         val entries = context.assets.list(assetPath) ?: return
         if (entries.isEmpty()) {
-            if (!outDir.exists()) {
+            if (!outDir.exists() || outDir.length() == 0L) {
                 outDir.parentFile?.mkdirs()
                 context.assets.open(assetPath).buffered(64 * 1024).use { input ->
                     outDir.outputStream().buffered(64 * 1024).use { output -> input.copyTo(output) }

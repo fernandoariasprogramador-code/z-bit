@@ -36,6 +36,7 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
     private var latestFrameProvider: (() -> ByteArray?)? = null
     private var resetEmotionJob: Job? = null
     private var clearTranscriptJob: Job? = null
+    private var clearInfoWindowJob: Job? = null
     private var wasFaceLocked = false
     private var lastWakeTimeMs = 0L
 
@@ -254,7 +255,18 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
 
             val reply = geminiClient.ask(transcript, jpeg)
             val targetEmotion = Emotion.fromApiString(reply.emocion)
-            _uiState.update { it.copy(emotion = targetEmotion) }
+            val winContent = reply.ventana_contenido?.trim().orEmpty()
+            val winTitle = reply.ventana_titulo?.trim().orEmpty().ifBlank { "INFO" }
+            _uiState.update {
+                it.copy(
+                    emotion = targetEmotion,
+                    infoWindowTitle = if (winContent.isNotBlank()) winTitle else it.infoWindowTitle,
+                    infoWindowContent = if (winContent.isNotBlank()) winContent else it.infoWindowContent
+                )
+            }
+            if (winContent.isNotBlank()) {
+                scheduleClearInfoWindow(14000L)
+            }
             audioPipeline?.speak(reply.texto)
             scheduleReturnToNeutral(4000L)
         }
@@ -312,6 +324,19 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
             if (!_uiState.value.isSpeaking && !_uiState.value.isListening) {
                 _uiState.update { it.copy(emotion = Emotion.NEUTRAL) }
             }
+        }
+    }
+
+    fun dismissInfoWindow() {
+        clearInfoWindowJob?.cancel()
+        _uiState.update { it.copy(infoWindowTitle = "", infoWindowContent = "") }
+    }
+
+    private fun scheduleClearInfoWindow(delayMs: Long) {
+        clearInfoWindowJob?.cancel()
+        clearInfoWindowJob = viewModelScope.launch {
+            delay(delayMs)
+            _uiState.update { it.copy(infoWindowTitle = "", infoWindowContent = "") }
         }
     }
 

@@ -158,9 +158,9 @@ class AudioPipeline(
                 // del usuario supera claramente el eco del parlante durante ~4 frames seguidos.
                 val now = System.currentTimeMillis()
                 if (isSpeaking.get()) {
-                    if (rms > 0.24f) {
+                    if (rms > 0.36f) {
                         bargeInStreak++
-                        if (bargeInStreak >= 4) {
+                        if (bargeInStreak >= 6) {
                             bargeInStreak = 0
                             abortSpeaking()
                             wasSpeakingDetected = true
@@ -193,10 +193,12 @@ class AudioPipeline(
 
                 bargeInStreak = 0
 
-                // Cola corta anti-eco (220 ms) tras dejar de hablar para no transcribir su propia voz
-                if ((now - lastSpeakEndMs.get()) < 220L) {
+                // Cola anti-eco (550 ms) tras dejar de hablar para evitar que el Moto G8 se escuche a sí mismo
+                if ((now - lastSpeakEndMs.get()) < 550L) {
                     echoGateWasActive = true
                     vadWindowPos = 0
+                    fallbackBuffer.clear()
+                    preRollFrames.clear()
                     continue
                 }
 

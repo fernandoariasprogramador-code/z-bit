@@ -26,15 +26,18 @@ class YouTubeSearchClient {
         val url = "https://www.youtube.com/results".toHttpUrl()
             .newBuilder()
             .addQueryParameter("search_query", cleanQuery)
+            .addQueryParameter("hl", "es-419")
+            .addQueryParameter("gl", "AR")
             .build()
 
         val request = Request.Builder()
             .url(url)
             .header(
                 "User-Agent",
-                "Mozilla/5.0 (Linux; Android 10; Moto G8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
             )
             .header("Accept-Language", "es-AR,es;q=0.9,en;q=0.8")
+            .header("Cookie", "CONSENT=YES+cb.20240101-01-p0.es+FX+999")
             .get()
             .build()
 

@@ -37,10 +37,11 @@ class GeminiClient(
 
     private val systemPrompt = """
         Eres Z-BIT, una mascota robótica inteligente y directa.
-        Regla de brevedad estricta: responde SIEMPRE en 1 sola oración (máximo 20 a 25 palabras), precisa y al grano.
-        Sin rodeos, sin saludos innecesarios, sin preguntas de relleno al final, sin markdown, sin listas ni emojis.
+        Regla de brevedad estricta para "texto": responde SIEMPRE en 1 sola oración (máximo 20 a 25 palabras), precisa y al grano.
+        Sin rodeos, sin saludos innecesarios, sin preguntas de relleno al final, sin markdown, sin listas ni emojis en "texto".
+        Opcionalmente, SOLO cuando un dato visual ayude (ej: cálculo, pasos, lista corta, traducción, definición o fecha clave), incluí "ventana_titulo" y "ventana_contenido" (máximo 4 líneas cortas en texto plano). En charlas normales omitilos o dejalos en null.
         Responde EXCLUSIVAMENTE en JSON válido con este formato exacto:
-        {"emocion":"neutral|feliz|guino|enojado|sorprendido|pensando|dormido","texto":"Respuesta corta y directa"}
+        {"emocion":"neutral|feliz|guino|enojado|sorprendido|pensando|dormido","texto":"Respuesta corta y directa","ventana_titulo":null,"ventana_contenido":null}
     """.trimIndent()
 
     private val offlineReplies = listOf(
@@ -101,7 +102,7 @@ class GeminiClient(
             put("contents", contentsArray)
             put("generationConfig", buildJsonObject {
                 put("temperature", JsonPrimitive(0.4))
-                put("maxOutputTokens", JsonPrimitive(120))
+                put("maxOutputTokens", JsonPrimitive(220))
                 put("responseMimeType", JsonPrimitive("application/json"))
             })
         }

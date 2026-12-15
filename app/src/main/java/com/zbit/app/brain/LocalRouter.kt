@@ -165,12 +165,16 @@ class LocalRouter(private val context: Context) {
             "chromecast", "chrome cast", "cast", "pantalla", "lg"
         )
         val hasTvTarget = tvAliases.any { Regex("\\b$it\\b").containsMatchIn(t) }
+        val hasYoutubeCastVerb = t.contains("youtube") && listOf(
+            "pone", "pon", "manda", "mandame", "envia", "enviame", "reproduci",
+            "reproducir", "abri", "abrir", "lanza", "busca", "buscar", "play"
+        ).any { t.contains(it) }
         val hasNetworkScan = listOf(
             "en la red", "en la lan", "en el wifi", "aparatos", "dispositivos",
             "que teles", "que televisores", "que transvisores", "busca tele", "buscar tele"
         ).any { t.contains(it) }
 
-        if (!hasTvTarget && !hasNetworkScan) return null
+        if (!hasTvTarget && !hasYoutubeCastVerb && !hasNetworkScan) return null
 
         val targetHint = when {
             t.contains("chromecast") || t.contains("chrome cast") || Regex("\\bcast\\b").containsMatchIn(t) -> "chromecast"

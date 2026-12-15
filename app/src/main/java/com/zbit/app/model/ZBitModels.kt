@@ -47,11 +47,15 @@ data class ZBitUiState(
     val storedApiKey: String = "",
     val geminiModel: String = "gemini-3.5-flash-lite",
     val lastTranscript: String = "",
-    val lastTranscriptRoute: String = ""
+    val lastTranscriptRoute: String = "",
+    val infoWindowTitle: String = "",
+    val infoWindowContent: String = ""
 )
 
 @Serializable
 data class GeminiReply(
     val emocion: String = "neutral",
-    val texto: String = ""
+    val texto: String = "",
+    val ventana_titulo: String? = null,
+    val ventana_contenido: String? = null
 )

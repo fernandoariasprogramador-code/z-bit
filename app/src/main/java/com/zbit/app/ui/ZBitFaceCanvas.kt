@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -99,7 +101,8 @@ fun ZBitFaceScreen(
     onOpenConfig: () -> Unit,
     onSaveConfig: (apiKey: String, model: String) -> Unit,
     onClearApiKey: () -> Unit,
-    onDismissConfig: () -> Unit
+    onDismissConfig: () -> Unit,
+    onDismissInfoWindow: () -> Unit = {}
 ) {
     var blinkProgress by remember { mutableFloatStateOf(0f) }
     var animClockMs by remember { mutableLongStateOf(0L) }
@@ -243,6 +246,58 @@ fun ZBitFaceScreen(
                     }
                 }
         )
+
+        // Ventanita HUD opcional controlada por la IA (se muestra solo cuando aporta valor visual)
+        AnimatedVisibility(
+            visible = state.infoWindowContent.isNotBlank(),
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 112.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(HudSurface.copy(alpha = 0.93f), RoundedCornerShape(10.dp))
+                    .border(1.2.dp, CyanCore.copy(alpha = 0.8f), RoundedCornerShape(10.dp))
+                    .clickable { onDismissInfoWindow() }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = state.infoWindowTitle.ifBlank { "INFO" }.uppercase(),
+                        color = CyanCore,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        text = "×",
+                        color = Color(0xCC7CEEFF),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                Text(
+                    text = state.infoWindowContent,
+                    color = Color(0xFFE0FDFF),
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier
+                        .heightIn(max = 150.dp)
+                        .verticalScroll(rememberScrollState())
+                )
+            }
+        }
 
         // Burbuja temporal con lo que entendió Whisper y a dónde se envió
         AnimatedVisibility(
