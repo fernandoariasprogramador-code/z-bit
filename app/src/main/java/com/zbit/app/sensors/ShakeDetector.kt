@@ -9,7 +9,7 @@ import kotlin.math.sqrt
 
 class ShakeDetector(
     context: Context,
-    private val onShake: () -> Unit
+    private val onShake: (gForce: Float) -> Unit
 ) : SensorEventListener {
 
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
@@ -33,9 +33,9 @@ class ShakeDetector(
         val gForce = sqrt(gX * gX + gY * gY + gZ * gZ)
 
         val now = System.currentTimeMillis()
-        if (gForce > 2.1f && now - lastShakeTime > 2000L) {
+        if (gForce > 1.65f && now - lastShakeTime > 1800L) {
             lastShakeTime = now
-            onShake()
+            onShake(gForce)
         }
     }
 

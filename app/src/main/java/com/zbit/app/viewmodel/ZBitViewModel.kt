@@ -43,6 +43,7 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
     private var clearInfoWindowJob: Job? = null
     private var attentionWindowJob: Job? = null
     private var wasFaceLocked = false
+    private var lastFaceActivationMs = 0L
 
     init {
         val mode = currentModeLabel()
@@ -137,6 +138,9 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
             },
             onSpeechCancel = {
                 _uiState.update { it.copy(isListening = false, emotion = Emotion.NEUTRAL) }
+            },
+            onMicLevel = { rms ->
+                _uiState.update { it.copy(micLevel = rms) }
             }
         )
         audioPipeline = pipeline
@@ -183,6 +187,7 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         emotion = Emotion.LISTENING,
                         isListening = false,
+                        lastTriggerLabel = "VOZ ($cleanedTranscript)",
                         lastTranscript = cleanedTranscript,
                         lastTranscriptRoute = "ACTIVO"
                     )
@@ -211,7 +216,7 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            // Al recibir una orden válida, pasa a THINKING y luego dejará una ventana corta de seguimiento (8s)
+            // Al recibir una orden válida, pasa a THINKING y la ventana de seguimiento contará solo DESPUÉS de responder
             _uiState.update { it.copy(emotion = Emotion.THINKING, isListening = false) }
             activateAttentionWindow(FOLLOWUP_WINDOW_MS)
 
@@ -394,36 +399,57 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
     fun updateGaze(x: Float, y: Float, faceLocked: Boolean = true) {
         val newlyLocked = faceLocked && !wasFaceLocked
         wasFaceLocked = faceLocked
+        val now = System.currentTimeMillis()
+        val canActivateByFace = newlyLocked && (now - lastFaceActivationMs > 2500L)
+
+        if (canActivateByFace) {
+            lastFaceActivationMs = now
+            audioPipeline?.resetVad()
+            activateAttentionWindow(ATTENTION_WINDOW_MS)
+        }
+
         _uiState.update { current ->
-            val updatedEmotion = if (newlyLocked && !current.isSpeaking && !current.isListening && current.emotion == Emotion.NEUTRAL) {
+            val updatedEmotion = if (canActivateByFace && !current.isSpeaking && !current.isListening) {
                 Emotion.LISTENING
             } else {
                 current.emotion
             }
-            current.copy(gazeX = x, gazeY = y, faceLocked = faceLocked, emotion = updatedEmotion)
+            current.copy(
+                gazeX = x,
+                gazeY = y,
+                faceLocked = faceLocked,
+                emotion = updatedEmotion,
+                faceEventCount = if (canActivateByFace) current.faceEventCount + 1 else current.faceEventCount,
+                lastTriggerLabel = if (canActivateByFace) "CARA" else current.lastTriggerLabel,
+                lastTranscript = if (canActivateByFace && current.lastTranscript.isBlank()) "Rostro detectado · Te escucho" else current.lastTranscript,
+                lastTranscriptRoute = if (canActivateByFace && current.lastTranscript.isBlank()) "ACTIVO" else current.lastTranscriptRoute
+            )
         }
-        if (newlyLocked) {
-            audioPipeline?.resetVad()
+        if (canActivateByFace) {
+            scheduleClearTranscript(2500L)
             if (!_uiState.value.isSpeaking && !_uiState.value.isListening) {
-                scheduleReturnToNeutral(1800L)
+                scheduleReturnToNeutral(2500L)
             }
         }
     }
 
     fun onPettingDetected() {
-        _uiState.update { it.copy(emotion = Emotion.WINK) }
+        _uiState.update { it.copy(emotion = Emotion.WINK, lastTriggerLabel = "CARICIA") }
         scheduleReturnToNeutral(2400L)
     }
 
-    fun onShakeDetected() {
+    fun onShakeDetected(gForce: Float = 2.0f) {
         audioPipeline?.abortSpeaking()
         audioPipeline?.resetVad()
         activateAttentionWindow(ATTENTION_WINDOW_MS)
+        val gText = "%.1f".format(gForce)
         _uiState.update {
             it.copy(
                 emotion = Emotion.LISTENING,
                 isSpeaking = false,
-                lastTranscript = "Sacudida detectada · Te escucho",
+                shakeCount = it.shakeCount + 1,
+                lastTriggerLabel = "GOLPE ${gText}g",
+                lastTranscript = "Golpe/sacudida (${gText}g) · Te escucho",
                 lastTranscriptRoute = "ACTIVO"
             )
         }
@@ -441,7 +467,9 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     emotion = Emotion.LISTENING,
                     isSpeaking = false,
-                    lastTranscript = "Interrumpido · Te escucho",
+                    tapCount = it.tapCount + 1,
+                    lastTriggerLabel = "TOQUE",
+                    lastTranscript = "Toque · Interrumpido",
                     lastTranscriptRoute = "ACTIVO"
                 )
             }
@@ -451,7 +479,9 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     emotion = Emotion.LISTENING,
-                    lastTranscript = "Te escucho (12s)",
+                    tapCount = it.tapCount + 1,
+                    lastTriggerLabel = "TOQUE",
+                    lastTranscript = "Toque · Te escucho (15s)",
                     lastTranscriptRoute = "ACTIVO"
                 )
             }
@@ -460,14 +490,21 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun activateAttentionWindow(durationMs: Long) {
+    private fun activateAttentionWindow(idleTimeoutMs: Long) {
         attentionWindowJob?.cancel()
         _uiState.update { it.copy(isAttentionActive = true) }
         attentionWindowJob = viewModelScope.launch {
-            delay(durationMs)
-            // Esperar a que termine de hablar si justo está respondiendo, pero nunca quedarse pegado en true
-            while (_uiState.value.isSpeaking) {
-                delay(400L)
+            var silentMs = 0L
+            val stepMs = 250L
+            while (silentMs < idleTimeoutMs) {
+                delay(stepMs)
+                val s = _uiState.value
+                // No descontar tiempo mientras piensa (Gemini), habla (TTS) o te escucha
+                if (s.isSpeaking || s.isListening || s.emotion == Emotion.THINKING) {
+                    silentMs = 0L
+                } else {
+                    silentMs += stepMs
+                }
             }
             _uiState.update {
                 it.copy(
@@ -531,7 +568,7 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
-        private const val ATTENTION_WINDOW_MS = 12_000L
-        private const val FOLLOWUP_WINDOW_MS = 8_000L
+        private const val ATTENTION_WINDOW_MS = 15_000L
+        private const val FOLLOWUP_WINDOW_MS = 12_000L
     }
 }

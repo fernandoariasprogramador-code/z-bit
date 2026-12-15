@@ -13,8 +13,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -164,26 +162,41 @@ fun ZBitFaceScreen(
             .fillMaxSize()
             .background(BgDeep)
             .pointerInput(Unit) {
-                detectTapGestures(onTap = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    currentOnTapInterrupt()
-                })
-            }
-            .pointerInput(Unit) {
-                var accumDrag = 0f
-                detectHorizontalDragGestures(
-                    onDragEnd = { accumDrag = 0f },
-                    onDragCancel = { accumDrag = 0f },
-                    onHorizontalDrag = { change, dragAmount ->
-                        if (change.position.y < size.height * 0.35f) {
-                            accumDrag += abs(dragAmount)
-                            if (accumDrag > 140f) {
-                                accumDrag = 0f
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downTime = System.currentTimeMillis()
+                    val startPos = down.position
+                    var totalHorizDrag = 0f
+                    var pettingTriggered = false
+                    var movedTooMuch = false
+                    var lastX = startPos.x
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            // Se soltó el dedo: si fue toque corto (no caricia, arrastre ni hold de menú oculto)
+                            val heldMs = System.currentTimeMillis() - downTime
+                            if (!pettingTriggered && !movedTooMuch && heldMs < 1200L) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                currentOnTapInterrupt()
+                            }
+                            break
+                        }
+                        val dx = change.position.x - lastX
+                        lastX = change.position.x
+                        if (startPos.y < size.height * 0.35f) {
+                            totalHorizDrag += abs(dx)
+                            if (totalHorizDrag > 140f && !pettingTriggered) {
+                                pettingTriggered = true
                                 currentOnPetting()
                             }
                         }
+                        if ((change.position - startPos).getDistance() > 48f) {
+                            movedTooMuch = true
+                        }
                     }
-                )
+                }
             }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -360,12 +373,34 @@ fun ZBitFaceScreen(
             }
         }
 
+        // Telemetría en vivo arriba a la izquierda para diagnosticar toque, golpe, rostro y mic
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 18.dp, top = 42.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = "ACT: ${state.lastTriggerLabel} | ${if (state.isAttentionActive) "ESCUCHANDO" else "ESPERA"}",
+                color = if (state.isAttentionActive) CyanCore else Color(0x997CEEFF),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+            Text(
+                text = "TOQ:${state.tapCount} GOL:${state.shakeCount} CAR:${state.faceEventCount} MIC:${"%.2f".format(state.micLevel)}",
+                color = Color(0x997CEEFF),
+                fontSize = 9.sp,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+
         // Pie de HUD minimalista monoespaciado
         val faceTag = if (state.faceLocked) "LOCK" else "SCAN"
         val listenTag = if (state.isAttentionActive) "ACTIVO" else "ESPERA"
         Text(
             text = "Z-BIT // ${state.motorLabel} · ${state.modeLabel} · $listenTag · FACE: $faceTag",
-            color = Color(0xAA7CEEFF),
+            color = if (state.isAttentionActive) CyanCore else Color(0xAA7CEEFF),
             fontSize = 10.sp,
             fontFamily = FontFamily.Monospace,
             modifier = Modifier

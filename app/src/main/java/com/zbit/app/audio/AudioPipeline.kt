@@ -30,7 +30,8 @@ class AudioPipeline(
     private val onUtteranceCaptured: (FloatArray) -> Unit,
     private val onMouthAmplitude: (Float) -> Unit,
     private val onSpeakingStateChanged: (Boolean) -> Unit,
-    private val onSpeechCancel: () -> Unit = {}
+    private val onSpeechCancel: () -> Unit = {},
+    private val onMicLevel: (Float) -> Unit = {}
 ) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val audioLock = Any()
@@ -132,6 +133,7 @@ class AudioPipeline(
             var vadWindowPos = 0
             var wasSpeakingDetected = false
             var echoGateWasActive = false
+            var lastMicUiUpdateMs = 0L
 
             // Limpia cualquier estado previo del VAD al iniciar la escucha
             runCatching { sherpa.vad?.reset() }
@@ -153,10 +155,14 @@ class AudioPipeline(
                     sumSq += v * v
                 }
                 val rms = sqrt(sumSq / read)
+                val now = System.currentTimeMillis()
+                if (now - lastMicUiUpdateMs >= 160L) {
+                    lastMicUiUpdateMs = now
+                    onMicLevel(if (isSpeaking.get()) 0f else rms)
+                }
 
                 // Mientras habla: silenciar entrada de micrófono para evitar auto-disparo por el parlante del Moto G8
                 // (para interrumpir al instante usar toque en pantalla o sacudida).
-                val now = System.currentTimeMillis()
                 if (isSpeaking.get()) {
                     echoGateWasActive = true
                     wasSpeakingDetected = false

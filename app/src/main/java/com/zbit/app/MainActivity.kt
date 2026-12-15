@@ -43,8 +43,8 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideSystemBars()
 
-        shakeDetector = ShakeDetector(this) {
-            viewModel.onShakeDetected()
+        shakeDetector = ShakeDetector(this) { gForce ->
+            viewModel.onShakeDetected(gForce)
         }
 
         requestNeededPermissions()

@@ -52,7 +52,12 @@ data class ZBitUiState(
     val lastTranscriptRoute: String = "",
     val infoWindowTitle: String = "",
     val infoWindowContent: String = "",
-    val infoWindowImage: Bitmap? = null
+    val infoWindowImage: Bitmap? = null,
+    val lastTriggerLabel: String = "NINGUNO",
+    val tapCount: Int = 0,
+    val shakeCount: Int = 0,
+    val faceEventCount: Int = 0,
+    val micLevel: Float = 0f
 )
 
 @Serializable
