@@ -127,7 +127,7 @@ class LocalRouter(private val context: Context) {
     }
 
     /**
-     * Detecta si el usuario llamó a Z-BIT por su nombre al inicio o solo.
+     * Detecta si el usuario llamó a Z-BIT (o "Bit") por su nombre al inicio o solo.
      * Devuelve un Pair(hasWakeWord, remainingText).
      */
     fun stripWakeWord(transcript: String): Pair<Boolean, String> {
@@ -135,7 +135,10 @@ class LocalRouter(private val context: Context) {
         val norm = normalize(rawTrimmed)
         val wakePatterns = listOf(
             "hola z bit", "hola zbit", "oye z bit", "oye zbit", "che z bit", "che zbit",
-            "z bit", "zbit", "zeta bit", "setabit", "sibit", "cebit", "sebit", "c bit", "cbit", "sbit"
+            "hey z bit", "hey zbit", "ey z bit", "ey zbit",
+            "hola bit", "oye bit", "che bit", "hey bit", "ey bit",
+            "z bit", "zbit", "zeta bit", "setabit", "sibit", "cebit", "sebit", "c bit", "cbit", "sbit",
+            "bit"
         )
         for (wake in wakePatterns) {
             if (norm == wake) return true to ""
@@ -145,6 +148,38 @@ class LocalRouter(private val context: Context) {
             }
         }
         return false to rawTrimmed
+    }
+
+    /**
+     * Detecta alucinaciones comunes de Whisper frente a música de fondo o ruido.
+     */
+    fun isMusicOrHallucination(rawTranscript: String): Boolean {
+        if (rawTranscript.contains('♪') || rawTranscript.contains('♫')) return true
+        val t = normalize(rawTranscript)
+        if (t.length < 2) return true
+
+        val noisePhrases = setOf(
+            "musica", "music", "subtitulos", "subtitulado", "aplausos", "risas",
+            "silencio", "gracias por ver", "gracias por mirar", "suscribite", "suscribete",
+            "amara org", "subtitulos realizados por", "continuara"
+        )
+        if (noisePhrases.any { t == it || t.contains("amara org") || t.contains("subtitulos") }) {
+            return true
+        }
+
+        // Repeticiones típicas de letra cantada o bucle ("la la la", "na na na", etc.)
+        val words = t.split(" ").filter { it.isNotBlank() }
+        if (words.size >= 3 && words.distinct().size == 1) return true
+        return false
+    }
+
+    fun shouldCloseAttention(transcript: String): Boolean {
+        val t = normalize(transcript)
+        return listOf(
+            "deja de escuchar", "no escuches", "modo reposo", "standby",
+            "eso es todo", "nada mas", "chau", "nos vemos", "hasta luego",
+            "callate", "silencio", "basta"
+        ).any { t.contains(it) }
     }
 
     fun needsVisualContext(transcript: String): Boolean {

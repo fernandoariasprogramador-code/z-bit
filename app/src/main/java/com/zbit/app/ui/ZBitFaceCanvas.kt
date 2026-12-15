@@ -359,8 +359,9 @@ fun ZBitFaceScreen(
 
         // Pie de HUD minimalista monoespaciado
         val faceTag = if (state.faceLocked) "LOCK" else "SCAN"
+        val listenTag = if (state.isAttentionActive) "ACTIVO" else "ESPERA"
         Text(
-            text = "Z-BIT // CORE-OS · ${state.motorLabel} · ${state.modeLabel} · FACE: $faceTag",
+            text = "Z-BIT // ${state.motorLabel} · ${state.modeLabel} · $listenTag · FACE: $faceTag",
             color = Color(0xAA7CEEFF),
             fontSize = 10.sp,
             fontFamily = FontFamily.Monospace,

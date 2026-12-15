@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.math.sqrt
 
 class ZBitViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -40,8 +41,8 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
     private var resetEmotionJob: Job? = null
     private var clearTranscriptJob: Job? = null
     private var clearInfoWindowJob: Job? = null
+    private var attentionWindowJob: Job? = null
     private var wasFaceLocked = false
-    private var lastWakeTimeMs = 0L
 
     init {
         val mode = currentModeLabel()
@@ -141,36 +142,75 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun handleCapturedAudio(samples: FloatArray) {
         viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(emotion = Emotion.THINKING, isListening = false) }
+            val segmentRms = computeRms(samples)
+            val stateNow = _uiState.value
+            val tooQuiet = segmentRms < 0.008f ||
+                (!stateNow.isAttentionActive && !stateNow.faceLocked && segmentRms < 0.015f)
+            if (tooQuiet) {
+                _uiState.update { it.copy(emotion = Emotion.NEUTRAL, isListening = false) }
+                return@launch
+            }
+
             val rawTranscript = sherpaEngine.transcribe(samples)
+            if (localRouter.isMusicOrHallucination(rawTranscript)) {
+                _uiState.update { it.copy(emotion = Emotion.NEUTRAL, isListening = false) }
+                return@launch
+            }
+
             val cleanedTranscript = rawTranscript
                 .replace(Regex("\\[.*?\\]|\\(.*?\\)"), "")
                 .trim()
             if (cleanedTranscript.length < 2) {
-                _uiState.update { it.copy(emotion = Emotion.NEUTRAL) }
+                _uiState.update { it.copy(emotion = Emotion.NEUTRAL, isListening = false) }
                 return@launch
             }
 
-            // Wake-word opcional: si dice solo "Z-BIT" despierta atento; si dice "Z-BIT <orden>" ejecuta directo
+            // Filtro Opción 3: en reposo exige "Z-BIT" o "Bit"; en ventana activa escucha directo
             val (hasWakeWord, afterWake) = localRouter.stripWakeWord(cleanedTranscript)
-            if (hasWakeWord) {
-                lastWakeTimeMs = System.currentTimeMillis()
-                if (afterWake.isBlank()) {
-                    audioPipeline?.resetVad()
-                    _uiState.update {
-                        it.copy(
-                            emotion = Emotion.LISTENING,
-                            lastTranscript = cleanedTranscript,
-                            lastTranscriptRoute = "WAKE"
-                        )
-                    }
-                    scheduleClearTranscript(5000L)
-                    audioPipeline?.speak("Te escucho.")
-                    scheduleReturnToNeutral(4000L)
-                    return@launch
-                }
+            val canProcess = hasWakeWord || _uiState.value.isAttentionActive
+            if (!canProcess) {
+                _uiState.update { it.copy(emotion = Emotion.NEUTRAL, isListening = false) }
+                return@launch
             }
+
+            if (hasWakeWord && afterWake.isBlank()) {
+                activateAttentionWindow(ATTENTION_WINDOW_MS)
+                audioPipeline?.resetVad()
+                _uiState.update {
+                    it.copy(
+                        emotion = Emotion.LISTENING,
+                        isListening = false,
+                        lastTranscript = cleanedTranscript,
+                        lastTranscriptRoute = "WAKE"
+                    )
+                }
+                scheduleClearTranscript(5000L)
+                audioPipeline?.speak("Te escucho.")
+                scheduleReturnToNeutral(4000L)
+                return@launch
+            }
+
             val transcript = if (hasWakeWord && afterWake.isNotBlank()) afterWake else cleanedTranscript
+
+            if (localRouter.shouldCloseAttention(transcript)) {
+                deactivateAttentionWindow()
+                val local = localRouter.tryHandle(transcript)
+                _uiState.update {
+                    it.copy(
+                        emotion = local?.emotion ?: Emotion.NEUTRAL,
+                        isListening = false,
+                        lastTranscript = transcript,
+                        lastTranscriptRoute = "REPOSO"
+                    )
+                }
+                scheduleClearTranscript(5000L)
+                audioPipeline?.speak(local?.replyText ?: "Ok, quedo en espera.")
+                scheduleReturnToNeutral(2800L)
+                return@launch
+            }
+
+            activateAttentionWindow(ATTENTION_WINDOW_MS)
+            _uiState.update { it.copy(emotion = Emotion.THINKING, isListening = false) }
 
             // Nivel 1: Router local instantáneo
             val local = localRouter.tryHandle(transcript)
@@ -360,7 +400,6 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
             current.copy(gazeX = x, gazeY = y, faceLocked = faceLocked, emotion = updatedEmotion)
         }
         if (newlyLocked) {
-            lastWakeTimeMs = System.currentTimeMillis()
             audioPipeline?.resetVad()
             if (!_uiState.value.isSpeaking && !_uiState.value.isListening) {
                 scheduleReturnToNeutral(1800L)
@@ -383,14 +422,45 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
         val speakingNow = _uiState.value.isSpeaking || (audioPipeline?.isCurrentlySpeaking() == true)
         if (speakingNow) {
             audioPipeline?.abortSpeaking()
+            activateAttentionWindow(ATTENTION_WINDOW_MS)
             _uiState.update { it.copy(emotion = Emotion.LISTENING, isSpeaking = false) }
             scheduleReturnToNeutral(2200L)
         } else {
-            // Por seguridad detiene cualquier cola residual de TTS antes del guiño
+            // Por seguridad detiene cualquier cola residual de TTS antes del guiño y despierta escucha
             audioPipeline?.abortSpeaking()
+            activateAttentionWindow(ATTENTION_WINDOW_MS)
             _uiState.update { it.copy(emotion = Emotion.WINK) }
             scheduleReturnToNeutral(1600L)
         }
+    }
+
+    private fun activateAttentionWindow(durationMs: Long) {
+        attentionWindowJob?.cancel()
+        _uiState.update { it.copy(isAttentionActive = true) }
+        attentionWindowJob = viewModelScope.launch {
+            delay(durationMs)
+            if (!_uiState.value.isSpeaking && !_uiState.value.isListening) {
+                _uiState.update { it.copy(isAttentionActive = false) }
+            } else {
+                // Si justo está hablando o escuchando, extiende un poco más antes de volver a espera
+                delay(6000L)
+                _uiState.update { it.copy(isAttentionActive = false) }
+            }
+        }
+    }
+
+    private fun deactivateAttentionWindow() {
+        attentionWindowJob?.cancel()
+        _uiState.update { it.copy(isAttentionActive = false) }
+    }
+
+    private fun computeRms(samples: FloatArray): Float {
+        if (samples.isEmpty()) return 0f
+        var sumSq = 0f
+        for (s in samples) {
+            sumSq += s * s
+        }
+        return sqrt(sumSq / samples.size)
     }
 
     private fun scheduleReturnToNeutral(delayMs: Long) {
@@ -428,5 +498,9 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         audioPipeline?.release()
         sherpaEngine.release()
+    }
+
+    companion object {
+        private const val ATTENTION_WINDOW_MS = 18_000L
     }
 }

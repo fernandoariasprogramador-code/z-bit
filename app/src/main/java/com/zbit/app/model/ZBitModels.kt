@@ -40,6 +40,7 @@ data class ZBitUiState(
     val isListening: Boolean = false,
     val batteryLevel: Int = 100,
     val faceLocked: Boolean = false,
+    val isAttentionActive: Boolean = false,
     val motorLabel: String = "INIT",
     val modeLabel: String = "OFFLINE",
     val statusLabel: String = "CORE-OS v1.4 // ONLINE",
