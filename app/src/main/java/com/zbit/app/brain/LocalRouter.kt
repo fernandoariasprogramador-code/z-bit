@@ -138,7 +138,7 @@ class LocalRouter(private val context: Context) {
             "hey z bit", "hey zbit", "ey z bit", "ey zbit",
             "hola bit", "oye bit", "che bit", "hey bit", "ey bit",
             "z bit", "zbit", "zeta bit", "setabit", "sibit", "cebit", "sebit", "c bit", "cbit", "sbit",
-            "bit"
+            "civit", "y bit", "de bit", "el bit", "vid", "vit", "bip", "beat", "bit"
         )
         for (wake in wakePatterns) {
             if (norm == wake) return true to ""

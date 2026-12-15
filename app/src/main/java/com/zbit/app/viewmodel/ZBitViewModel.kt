@@ -144,8 +144,8 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val segmentRms = computeRms(samples)
             val stateNow = _uiState.value
-            val tooQuiet = segmentRms < 0.008f ||
-                (!stateNow.isAttentionActive && !stateNow.faceLocked && segmentRms < 0.015f)
+            val tooQuiet = segmentRms < 0.004f ||
+                (!stateNow.isAttentionActive && !stateNow.faceLocked && segmentRms < 0.014f)
             if (tooQuiet) {
                 _uiState.update { it.copy(emotion = Emotion.NEUTRAL, isListening = false) }
                 return@launch
@@ -414,23 +414,46 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onShakeDetected() {
         audioPipeline?.abortSpeaking()
-        _uiState.update { it.copy(emotion = Emotion.DIZZY) }
-        scheduleReturnToNeutral(3000L)
+        audioPipeline?.resetVad()
+        activateAttentionWindow(ATTENTION_WINDOW_MS)
+        _uiState.update {
+            it.copy(
+                emotion = Emotion.LISTENING,
+                isSpeaking = false,
+                lastTranscript = "Sacudida detectada · Te escucho",
+                lastTranscriptRoute = "ACTIVO"
+            )
+        }
+        scheduleClearTranscript(3000L)
+        scheduleReturnToNeutral(3500L)
     }
 
     fun onTapInterrupt() {
         val speakingNow = _uiState.value.isSpeaking || (audioPipeline?.isCurrentlySpeaking() == true)
+        audioPipeline?.abortSpeaking()
+        audioPipeline?.resetVad()
+        activateAttentionWindow(ATTENTION_WINDOW_MS)
         if (speakingNow) {
-            audioPipeline?.abortSpeaking()
-            activateAttentionWindow(ATTENTION_WINDOW_MS)
-            _uiState.update { it.copy(emotion = Emotion.LISTENING, isSpeaking = false) }
-            scheduleReturnToNeutral(2200L)
+            _uiState.update {
+                it.copy(
+                    emotion = Emotion.LISTENING,
+                    isSpeaking = false,
+                    lastTranscript = "Interrumpido · Te escucho",
+                    lastTranscriptRoute = "ACTIVO"
+                )
+            }
+            scheduleClearTranscript(3000L)
+            scheduleReturnToNeutral(3000L)
         } else {
-            // Por seguridad detiene cualquier cola residual de TTS antes del guiño y despierta escucha
-            audioPipeline?.abortSpeaking()
-            activateAttentionWindow(ATTENTION_WINDOW_MS)
-            _uiState.update { it.copy(emotion = Emotion.WINK) }
-            scheduleReturnToNeutral(1600L)
+            _uiState.update {
+                it.copy(
+                    emotion = Emotion.LISTENING,
+                    lastTranscript = "Te escucho (25s)",
+                    lastTranscriptRoute = "ACTIVO"
+                )
+            }
+            scheduleClearTranscript(2500L)
+            scheduleReturnToNeutral(3000L)
         }
     }
 
@@ -501,6 +524,6 @@ class ZBitViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
-        private const val ATTENTION_WINDOW_MS = 18_000L
+        private const val ATTENTION_WINDOW_MS = 25_000L
     }
 }

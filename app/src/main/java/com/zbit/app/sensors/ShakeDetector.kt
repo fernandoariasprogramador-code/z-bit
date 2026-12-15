@@ -18,7 +18,7 @@ class ShakeDetector(
 
     fun start() {
         accelerometer?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
         }
     }
 
@@ -33,7 +33,7 @@ class ShakeDetector(
         val gForce = sqrt(gX * gX + gY * gY + gZ * gZ)
 
         val now = System.currentTimeMillis()
-        if (gForce > 2.35f && now - lastShakeTime > 2500L) {
+        if (gForce > 1.85f && now - lastShakeTime > 1800L) {
             lastShakeTime = now
             onShake()
         }

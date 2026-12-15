@@ -164,7 +164,10 @@ fun ZBitFaceScreen(
             .fillMaxSize()
             .background(BgDeep)
             .pointerInput(Unit) {
-                detectTapGestures(onTap = { currentOnTapInterrupt() })
+                detectTapGestures(onTap = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    currentOnTapInterrupt()
+                })
             }
             .pointerInput(Unit) {
                 var accumDrag = 0f
